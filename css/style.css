@@ -582,3 +582,35 @@ img{display:block;}
   .context-panel{flex:none; overflow:visible;}
   .modal-body .rule-grid{grid-template-columns:84px 1fr;}
 }
+
+/* ============================================================
+   ONLINE MATCH (random matchmaking)
+   ============================================================ */
+.mode-seg{width:min(100%,480px);}
+.mode-seg button{flex:1; padding:11px 14px; font-size:13.5px;}
+.mode-seg button[data-mode="online"].selected{background:linear-gradient(120deg,#2f7fe0,#1c5fbe); color:#fff;}
+.online-order-note{margin-top:8px; font-size:12px; font-weight:700; color:#1c5fbe; background:rgba(47,127,224,.08); border:1px solid rgba(47,127,224,.22); border-radius:10px; padding:8px 12px; line-height:1.6;}
+.order-block.online-dim .seg{opacity:.45; pointer-events:none;}
+.setup-note #noteOnline{color:#1c5fbe;}
+
+.match-backdrop{position:fixed; inset:0; z-index:120; background:rgba(12,20,40,.58); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:18px;}
+.match-card{width:min(440px,100%); background:#fff; border-radius:24px; padding:28px 26px 22px; text-align:center; box-shadow:0 30px 70px rgba(10,20,45,.42); position:relative; overflow:hidden;}
+.match-card::before{content:""; position:absolute; inset:0; background:radial-gradient(circle at 50% -10%, rgba(47,127,224,.14), rgba(47,127,224,0) 60%); pointer-events:none;}
+.match-kicker{font-family:"Oswald",sans-serif; letter-spacing:.3em; font-size:11px; font-weight:700; color:#2f7fe0; margin-bottom:6px;}
+.match-card h2{margin:0 0 8px; font-size:21px; font-weight:900; color:var(--navy);}
+.match-card p{margin:0 auto 16px; font-size:13px; color:var(--ink-soft); line-height:1.7; max-width:340px;}
+.match-spinner{width:58px; height:58px; margin:4px auto 14px; border-radius:50%; border:5px solid #e3ebf7; border-top-color:#2f7fe0; border-right-color:#f26b21; animation:nc-spin 1s linear infinite;}
+.match-card.found .match-spinner{animation:none; border-color:#2fb673; position:relative;}
+.match-card.found .match-spinner::after{content:"✓"; position:absolute; inset:0; display:grid; place-items:center; color:#2fb673; font-size:26px; font-weight:900;}
+.match-card.error .match-spinner{animation:none; border-color:#e9424f;}
+@keyframes nc-spin{to{transform:rotate(360deg);}}
+.match-meta{display:flex; justify-content:center; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--ink-soft); font-weight:700; margin-bottom:16px;}
+.match-meta b{color:var(--navy);}
+.match-actions{display:flex; justify-content:center;}
+.match-card.found .match-actions{display:none;}
+
+.net-badge{position:absolute; top:62px; left:16px; z-index:30; background:rgba(19,28,54,.86); color:#dbe7ff; font-size:11.5px; font-weight:700; border-radius:999px; padding:5px 12px; letter-spacing:.02em; box-shadow:0 4px 12px rgba(10,20,45,.25); pointer-events:none;}
+@media (max-width:1100px){
+  .net-badge{top:56px; left:10px; font-size:10.5px; padding:4px 10px;}
+  .match-card{padding:22px 18px 18px;}
+}

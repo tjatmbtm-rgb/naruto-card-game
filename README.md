@@ -15,6 +15,7 @@ NARUTOカードゲームの海外体験会デモデッキ2種（ナルト赤デ�
 6. **応答の番**：CPUのアタック時に使えるサポートがあると応答できます。チェーン解決は最後に発動した効果から（逆順）。
 7. **回復**：第2ターン以降、リーダーをレストして全チャクラを表向きに。
 8. **EXキャラ**：条件を満たすキャラをトラッシュに置いて登場。
+9. **ランダム対戦（オンライン）**：ホーム画面の「対戦モード」で「🌐 ランダム対戦（オンライン）」を選んで「ランダム対戦を開始」。同じルールの相手と自動でマッチングし、1対1で対戦できます（同じデッキどうしでも対戦可）。
 
 ## ルール（体験会デモデッキ・仮ルール）
 
@@ -47,11 +48,66 @@ NARUTOカードゲームの海外体験会デモデッキ2種（ナルト赤デ�
 ## ファイル構成
 
 ```
-index.html          … ホーム画面・対戦画面・モーダル
-css/style.css       … レイアウト（3Dパース盤面・サイドバー・レスポンシブ）
-js/data.js          … カード22種のデータ・デッキ構成・ルール文
-js/audio.js         … Web Audio API 効果音（外部ファイルなし）
-js/app.js           … ゲームエンジン・CPU AI・チェーン解決・演出
-assets/cards/*.webp … カード画像（ローカル同梱）
+index.html            … ホーム画面・対戦画面・マッチング待機画面・モーダル
+css/style.css         … レイアウト（3Dパース盤面・サイドバー・レスポンシブ）
+js/data.js            … カード22種のデータ・デッキ構成・ルール文
+js/audio.js           … Web Audio API 効果音（外部ファイルなし）
+js/net.js             … オンライン対戦のWebSocketクライアント（マッチング＋リレー）
+js/app.js             … ゲームエンジン・CPU AI・チェーン解決・オンライン同期・演出
+assets/cards/*.webp   … カード画像（ローカル同梱）
+server/local_server.py … ローカル検証用サーバー（Python標準ライブラリのみ・依存なし）
+server/worker.js      … Cloudflare Workers + Durable Objects 用サーバー（無料枠向け）
+wrangler.toml         … 上記Workerのデプロイ設定（ゲーム本体も同じWorkerから配信）
+tests/e2e_online.py   … 2ブラウザ実対戦のE2Eテスト（Playwright）
+tests/cpu_smoke.py    … CPU対戦の回帰テスト（Playwright）
+tests/screenshots/    … E2Eで撮影した2画面同期の確認スクリーンショット
 robots.txt / 404.html
 ```
+
+## 🌐 ランダムマッチング対戦（オンライン）の仕組み
+
+### 通信方式
+- **WebSocket（同一オリジンの `/ws`）** で、マッチングキューと2者間のメッセージリレーを行います。
+- 対戦中は **ホスト（先に待機していた方）が試合を進行（ホスト権威）** し、ゲストはホストから届く状態スナップショットを自分の視点に反転して描画、操作はコマンドとしてホストへ送ります。
+  - マッチ成立時にサーバーが **シード（32bit）** を両者へ配信。先攻・後攻はシードから決定（偶数＝ホスト先攻）、山札のシャッフルも同一シードから両者が同じ順序を導出します（先攻/後攻と山札シードの同期）。
+  - 手札・伏せ札・登場・アタック・応答チェーン・逆順解決・EX・リーダー起動効果・ターン終了など、CPU対戦と同じエンジンをホスト上でそのまま実行します。
+  - 応答の番（アタック時/サポート発動時）や対象選択（八卦空掌のKO対象など）は、操作する側の画面にだけプロンプトを表示します。
+- **非公開情報の保護**：ゲストへ送るスナップショットでは、ホストの手札・伏せ札・両者の山札の中身を `id: null`（伏せ札扱い）に置き換えて送信します。
+- **切断・タイムアウト**：
+  - 相手の切断（WebSocket切断）で残った側は「不戦勝！」、切断された側は「敗北…」。
+  - 相手の応答が一定時間（既定75秒、`?timeout=秒` で短縮可）ない場合は「応答がありません」モーダルを表示し、「もう少し待つ」「不戦勝で対戦を終了する」「退出してホームへ戻る」を選べます。
+  - マッチング待機中は「キャンセル」可能。サーバー接続に失敗してもCPU対戦はそのまま遊べます。
+
+### プロトコル（JSON）
+- client → server: `{t:'queue', deck}` / `{t:'cancel'}` / `{t:'relay', data}` / `{t:'leave'}` / `{t:'ping'}`
+- server → client: `{t:'queued'}` / `{t:'matched', room, role:'host'|'guest', seed, opponentDeck}` / `{t:'relay', from, data}` / `{t:'peer_left'}` / `{t:'error', message}` / `{t:'pong'}`
+- ホスト⇔ゲスト（`relay.data`）：`{t:'state', snap, view}`（ホスト→ゲスト）／`{t:'act', uid, label, small}`・`{t:'endTurn'}`・`{t:'target', id, uid}`・`{t:'response', id, uid}`（ゲスト→ホスト）
+
+### ローカルで遊ぶ・テストする（無料・依存なし）
+```bash
+# ローカルサーバー起動（静的ファイル配信＋/ws マッチング/リレー）
+python3 server/local_server.py --port 8765
+# ブラウザで http://localhost:8765/ を2つ開き、両方で「ランダム対戦（オンライン）」を開始
+
+# E2Eテスト（2ブラウザコンテキストで実対戦＝応答チェーン・切断・タイムアウト・CPU回帰まで検証）
+python3 tests/e2e_online.py     # スクリーンショットは tests/screenshots/ に保存
+python3 tests/cpu_smoke.py
+```
+
+### Cloudflare Workers（無料枠）で公開する場合
+- `server/worker.js` は同じプロトコルを **Cloudflare Workers + Durable Objects（SQLiteバックエンド / WebSocket Hibernation API）** で実装したものです。1つの Durable Object がマッチングキューと2者間リレーを担当します。
+- ゲーム本体（静的ファイル）も Workers Static Assets として同じWorkerから配信するので、追加のサーバー契約やドメインは不要です。
+- デプロイ（Cloudflareアカウントのログインが必要。有料プランの契約は不要です）:
+  ```bash
+  npx wrangler deploy   # リポジトリ直下の wrangler.toml を使用（name は必要に応じて変更）
+  ```
+  ※ 既存の Cloudflare Pages（`naruto-card-game.pages.dev`）は静的サイトのため `/ws` がありません。`index.html` で `*.pages.dev` のときだけ `window.NC_WS_URL = 'wss://naruto-card-game-online.tjatmbtm.workers.dev/ws'` を設定し、Workers のオンライン対戦サーバーへ接続しています（Workers配信・ローカル検証では同一オリジンの `/ws`）。
+- 無料枠の目安（Workers Free / Durable Objects Free: 100,000リクエスト/日、13,000 GB-s/日、Hibernation中はDuration消費なし）:
+  - WebSocket接続は1本=1リクエスト、受信メッセージは20通で1リクエスト換算、送信メッセージは無料。
+  - 1試合あたり往復 約300〜500通（ホスト→ゲストの状態配信が大半）→ 換算 約15〜25リクエスト／試合。**1日あたり数千試合規模まで無料枠内**の見込み（実測ではなく仕様からの概算）。
+
+### 既知の制限（試作）
+- ホスト権威のため、ホスト側のクライアントが落ちると試合は終了します（途中復帰・再接続は未実装）。
+- ランキング・ユーザー登録・対戦履歴・観戦・フレンド対戦は未実装（完全ランダムマッチングのみ）。
+- マッチングは単一のグローバルDurable Objectで処理するため大規模同時接続には向きません（少人数〜ファンイベント規模を想定）。
+- 不具合報告・通報（ブロック機能など）はありません。

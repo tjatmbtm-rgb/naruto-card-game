@@ -1,0 +1,19 @@
+# Cloudflare Workers（無料枠）でゲーム本体＋オンラインマッチングをまとめて配信する設定
+# デプロイ: リポジトリ直下で `npx wrangler deploy`
+# （Cloudflare のアカウントログインが必要。有料プランの契約は不要）
+
+name = "naruto-card-game-online"
+main = "server/worker.js"
+compatibility_date = "2025-12-01"
+
+[assets]
+directory = "."
+not_found_handling = "404-page"
+
+[[durable_objects.bindings]]
+name = "MATCH"
+class_name = "Matchmaker"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Matchmaker"]

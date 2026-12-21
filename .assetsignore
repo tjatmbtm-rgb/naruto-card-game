@@ -1,0 +1,9 @@
+.git
+.assetsignore
+wrangler.toml
+server
+tests
+README.md
+*.md
+.wrangler
+.gitignore
