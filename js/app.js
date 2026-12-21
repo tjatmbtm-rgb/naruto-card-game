@@ -25,9 +25,12 @@
   /* ---------------- pace-aware wait ---------------- */
   async function wait(ms) {
     if (ms <= 0) return;
+    const st = S;
     let remain = pace.fast ? ms * 0.28 : ms;
     if (S && S.config && S.config.speed && !pace.fast) remain *= S.config.speed;
     while (remain > 0) {
+      if (S !== st) return new Promise(() => {}); // ゲームが切り替わったら旧ゲームの進行を止める
+      if (st && st.over) return;
       if (pace.paused) { await sleep(70); continue; }
       const step = Math.min(remain, 40);
       await sleep(step);
@@ -159,7 +162,8 @@
     log(`${pn(loser)}の負け（${reason}）／ ${pn(S.players[S.winner])}の勝ち！`, 'big');
     SFX[S.winner === 0 ? 'win' : 'lose']();
     render();
-    setTimeout(() => showResult(), 950);
+    const st = S;
+    setTimeout(() => { if (S === st && S.over) showResult(); }, 950);
   }
 
   /* ============================================================
@@ -223,7 +227,7 @@
     const p = S.players[pi];
     if (p.field.length >= 5) { takeCard(p, card); card.zone = 'trash'; p.trash.push(card); log(`場がいっぱいで ${cname(card)} は登場できない`); render(); return; }
     if (card.zone !== 'limbo') takeCard(p, card);
-    resetCard(card); card.zone = 'field'; card.st = S.T;
+    resetCard(card); if (reason && reason.negate) card.neg = true; card.zone = 'field'; card.st = S.T;
     p.field.push(card);
     S.stats.summons++;
     S.glow = { uid: card.uid, color: 'blue' };
@@ -259,9 +263,13 @@
     const pi = p.i;
     if (card.id === 'bunta') {
       const cands = p.trash.filter(c => c.d.type === 'char' && !isEX(c) && ['うずまきナルト', '自来也', '波風ミナト'].includes(c.d.name));
-      const pick = await chooseTarget(p, 'ガマブン太：トラッシュから登場させるカード（EX以外のナルト・自来也・ミナト）', cands, { optional: true, cpuPick: cs => cs.slice().sort((a, b) => powOf(b) - powOf(a))[0] });
-      if (pick) { p.trash.splice(p.trash.indexOf(pick), 1); await doSummon(pi, pick, { label: 'ガマブン太の効果', text: 'トラッシュから登場' }); }
-      else log('→ トラッシュに対象がいない');
+      if (!cands.length) log('→ トラッシュに対象がいない');
+      else if (p.field.length >= 5) log('→ 場がいっぱいで、トラッシュから登場できない');
+      else {
+        const pick = await chooseTarget(p, 'ガマブン太：トラッシュから登場させるカード（EX以外のナルト・自来也・ミナト）', cands, { optional: false, cpuPick: cs => cs.slice().sort((a, b) => powOf(b) - powOf(a))[0] });
+        if (pick) { p.trash.splice(p.trash.indexOf(pick), 1); await doSummon(pi, pick, { label: 'ガマブン太の効果', text: 'トラッシュから登場' }); }
+        else log('→ トラッシュに対象がいない');
+      }
     }
     if (card.id === 'manda') {
       if (!p.deck.length) { log('デッキが空で公開できない'); return; }
@@ -276,22 +284,22 @@
       let pick = null;
       if (p.human) {
         const opts = []; if (fromDeck.length) opts.push(fromDeck[0]); if (fromTrash.length) opts.push(fromTrash[0]);
-        if (opts.length) pick = await chooseTarget(p, 'EXナルト：デッキかトラッシュから「うずまきナルト」を1枚まで登場（効果は無効）', opts, { optional: true });
+        if (opts.length) pick = await chooseTarget(p, 'EXナルト：デッキかトラッシュから「うずまきナルト」を1枚まで登場（効果は無効）', opts, { optional: true, label: c => (c.zone === 'deck' ? 'デッキから：' : 'トラッシュから：') + cname(c) });
       } else { pick = fromTrash[0] || fromDeck[0] || null; }
       if (pick) {
         const z = p.deck.includes(pick) ? 'deck' : 'trash';
-        p[z].splice(p[z].indexOf(pick), 1); pick.neg = true; if (z === 'deck') shuffle(p.deck);
-        await doSummon(pi, pick, { label: 'EXナルトの効果（効果無効）', text: '効果を無効にして登場' });
+        p[z].splice(p[z].indexOf(pick), 1); if (z === 'deck') shuffle(p.deck);
+        await doSummon(pi, pick, { label: 'EXナルトの効果（効果無効）', text: '効果を無効にして登場', negate: true });
       } else log('→ デッキ・トラッシュに対象なし');
     }
     if (card.id === 'exsasuke') {
       const cands = allFieldChars().filter(c => c !== card);
-      const pick = await chooseTarget(p, 'EXサスケ：KOするキャラを1枚選ぶ', cands, { cpuPick: cs => cpuPickEnemy(pi, cs) });
+      const pick = await chooseTarget(p, 'EXサスケ：KOするキャラを1枚選ぶ', cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
       if (pick) { log(`→ ${cname(pick)} をKO`); koCard(pick); render(); await wait(450); }
     }
     if (card.id === 'itachi') {
       const list = [S.players[0].leader, S.players[1].leader, ...allFieldChars()];
-      const pick = await chooseTarget(p, 'うちはイタチ：アタック不可にするカードを選ぶ（デッキの一番上を公開）', list, { cpuPick: cs => cs.slice().sort((a, b) => (b.owner === 0 ? 1 : 0) - (a.owner === 0 ? 1 : 0) || scoreFor(1 - pi, b) - scoreFor(1 - pi, a))[0] });
+      const pick = await chooseTarget(p, 'うちはイタチ：アタック不可にするカードを選ぶ（デッキの一番上を公開）', list, { optional: false, cpuPick: cs => cs.slice().sort((a, b) => (b.owner === 0 ? 1 : 0) - (a.owner === 0 ? 1 : 0) || scoreFor(1 - pi, b) - scoreFor(1 - pi, a))[0] });
       if (!p.deck.length) { log('デッキが空で公開できない'); return; }
       const top = p.deck[0];
       log(`${pn(p)}：うちはイタチの登場時、デッキの一番上を公開 →「${cname(top)}」`); revealTop(top);
@@ -317,11 +325,12 @@
     if (!card.d.sup) return false;
     const p = S.players[pi], sup = card.d.sup;
     if (chakraAvail(p) < sup.c) return false;
+    if (sup.self && p.field.length >= 5) return false; // 場がいっぱいなら「このカードを登場させ」る忍術は使えない
     if (sup.t === 'onSupport') return !!(ctx && ctx.type === 'support' && ctx.item.player !== pi);
     if (sup.t === 'oppAttack') return !!(ctx && ctx.type === 'attack' && ctx.item.player !== pi && supportHasValidTarget(pi, card, ctx.item));
     if (sup.t === 'quick') {
       if (ctx && ctx.type === 'attack' && ctx.item.player !== pi) return supportHasValidTarget(pi, card, ctx.item);
-      return S.active === pi && S.phase === 'main' && !ctx;
+      return S.active === pi && S.phase === 'main' && !ctx && supportHasValidTarget(pi, card, null);
     }
     if (sup.t === 'myMain') return S.active === pi && S.phase === 'main' && !ctx && allFieldChars().some(c => !protectedFrom(c, pi));
     return false;
@@ -332,6 +341,7 @@
     for (const card of p.sup) {
       const sup = card.d.sup; if (!sup) continue;
       if (chakraAvail(p) < sup.c) continue;
+      if (sup.self && p.field.length >= 5) continue;
       if (lastItem.kind === 'attack') {
         if (lastItem.player === pi || lastItem.stopped) continue;
         if (sup.t === 'oppAttack' || sup.t === 'quick') { if (supportHasValidTarget(pi, card, lastItem)) out.push(card); }
@@ -421,12 +431,17 @@
       if (item.negated) {
         log(`→「${item.short}」は無効になった（効果なし）`);
         toast(`${item.short} は無効`);
+        if (item.kind === 'support' && item.card && item.card.zone === 'limbo') { item.card.zone = 'trash'; S.players[item.card.owner].trash.push(item.card); }
         await wait(450); continue;
       }
       if (item.kind === 'support') await resolveSupportEffect(item, k);
       else if (item.kind === 'attack') await resolveAttackHit(item);
       if (S.over) break;
       await wait(380);
+    }
+    // 決着などで途中終了した場合も、チェーン中のサポートカードを宙に浮かせない
+    for (const it of chain) {
+      if (it && it.kind === 'support' && it.card && it.card.zone === 'limbo') { it.card.zone = 'trash'; S.players[it.card.owner].trash.push(it.card); }
     }
     checkWin();
   }
@@ -474,13 +489,13 @@
         await summonSelf(); break;
       case 'choji': {
         const cands = allFieldChars().filter(c => !protectedFrom(c, pi));
-        const pick = await chooseTarget(p, '倍化の術：パワーを2倍にするキャラを選ぶ', cands, { cpuPick: cs => cpuPickOwn(pi, cs) });
+        const pick = await chooseTarget(p, '倍化の術：パワーを2倍にするキャラを選ぶ', cands, { optional: false, cpuPick: cs => cpuPickOwn(pi, cs) });
         if (pick) { pick.dbl = true; log(`→ ${cname(pick)} のパワーが2倍（${powOf(pick)}）`); toast(`${cname(pick)} POW×2`); }
         await summonSelf(); break;
       }
       case 'suigetsu': {
         const cands = allFieldChars();
-        const pick = await chooseTarget(p, '水化の術：相手のサポート効果を受けなくするキャラを選ぶ', cands, { cpuPick: cs => cpuPickOwn(pi, cs) });
+        const pick = await chooseTarget(p, '水化の術：相手のサポート効果を受けなくするキャラを選ぶ', cands, { optional: false, cpuPick: cs => cpuPickOwn(pi, cs) });
         if (pick) { pick.imm = true; log(`→ ${cname(pick)} はこのターン、相手のサポート効果を受けない`); toast(`${cname(pick)} サポート耐性`); }
         await summonSelf(); break;
       }
@@ -496,7 +511,7 @@
       }
       case 'hinata': {
         const cands = allFieldChars().filter(c => !isEX(c) && !protectedFrom(c, pi));
-        const pick = await chooseTarget(p, '八卦空掌：KOするキャラ（EX以外）を選ぶ', cands, { cpuPick: cs => cpuPickEnemy(pi, cs) });
+        const pick = await chooseTarget(p, '八卦空掌：KOするキャラ（EX以外）を選ぶ', cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
         if (pick) { arrowTo(pick, item.n); render(); await wait(350); koCard(pick); render(); await wait(450); }
         break;
       }
@@ -526,7 +541,7 @@
       }
       case 'sakura': {
         const cands = allFieldChars().filter(c => !protectedFrom(c, pi));
-        const pick = await chooseTarget(p, 'しゃーんなろー!!：手札に戻すキャラを選ぶ', cands, { cpuPick: cs => cpuPickEnemy(pi, cs) });
+        const pick = await chooseTarget(p, 'しゃーんなろー!!：手札に戻すキャラを選ぶ', cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
         if (pick) {
           arrowTo(pick, item.n); S.glow = { uid: pick.uid, color: 'purple' }; render(); await wait(450);
           bounceCard(pick); log(`→ ${cname(pick)} を持ち主の手札に戻した`); toast(`${cname(pick)} を手札へ`); SFX.support();
@@ -559,12 +574,13 @@
     log(`${pn(p)}：${cname(attacker)} が ${isLeader(target) ? 'リーダー' : cname(target)} にアタック`);
     showChainBanner(); render();
     await wait(750);
+    if (S.over) return;
 
     if (attacker.id === 'jugo' && !attacker.neg && attacker.zone === 'field') await jugoTrigger(p);
     if (checkWin()) return;
 
     let responder = 1 - pi, lastItem = item;
-    for (let r = 0; r < 8; r++) {
+    for (let r = 0; r < 24; r++) {
       if (S.over) break;
       const usable = usableResponses(responder, lastItem);
       if (!usable.length) break;
@@ -616,26 +632,24 @@
 
   /* ---------------- EX ---------------- */
   function exSacrificeCandidates(p, ex) {
-    const nonEX = p.field.filter(c => !isEX(c));
-    if (ex.id === 'bunta' || ex.id === 'exnaruto') return nonEX.filter(c => powOf(c) >= 10);
-    if (ex.id === 'exsasuke') return nonEX.filter(c => c.d.tags && c.d.tags.includes('鷹'));
-    if (ex.id === 'manda') return nonEX;
+    // 登場条件は「自分のキャラ1枚」「パワー10以上のキャラ1枚」などで、EX以外の限定はない（EXキャラもキャラとして数える）
+    if (ex.id === 'bunta' || ex.id === 'exnaruto') return p.field.filter(c => powOf(c) >= 10);
+    if (ex.id === 'exsasuke') return p.field.filter(c => c.d.tags && c.d.tags.includes('鷹'));
+    if (ex.id === 'manda') return p.field.slice();
     return [];
   }
   function canEX(p, ex) {
-    if (p.field.length >= 5) return { ok: false };
     const a = exSacrificeCandidates(p, ex);
     if (ex.id === 'bunta' || ex.id === 'manda') return { ok: a.length >= 1 };
     if (ex.id === 'exnaruto' || ex.id === 'exsasuke') {
-      const all = p.field.filter(c => !isEX(c));
-      return { ok: a.length >= 1 && all.some(c => !a.includes(c)) };
+      return { ok: a.length >= 1 && p.field.some(c => !a.includes(c)) };
     }
     return { ok: false };
   }
   function flagEX(p, ex) {
     const a = exSacrificeCandidates(p, ex);
     if (ex.id === 'bunta' || ex.id === 'manda') return a.length >= 1;
-    if (ex.id === 'exnaruto' || ex.id === 'exsasuke') { const all = p.field.filter(c => !isEX(c)); return a.length >= 1 && all.some(c => !a.includes(c)); }
+    if (ex.id === 'exnaruto' || ex.id === 'exsasuke') return a.length >= 1 && p.field.some(c => !a.includes(c));
     return false;
   }
 
@@ -659,8 +673,8 @@
       if (!pick) return; picks.push(pick);
     }
     if (ex.id === 'exnaruto' || ex.id === 'exsasuke' || ex.id === 'manda') {
-      const a = p.field.filter(c => !isEX(c) && !picks.includes(c));
-      const pick = await chooseTarget(p, `トラッシュに置く：キャラ1枚（${ex.d.cond ? '' : ''}残りの条件）`, a, { optional: false, cpuPick: cs => cs.slice().sort((x, y) => scoreFor(0, x) - scoreFor(0, y))[0] });
+      const a = p.field.filter(c => !picks.includes(c));
+      const pick = await chooseTarget(p, `トラッシュに置く：キャラ1枚（${ex.d.ex.cond}）`, a, { optional: false, cpuPick: cs => cs.slice().sort((x, y) => scoreFor(0, x) - scoreFor(0, y))[0] });
       if (!pick) return; picks.push(pick);
     }
     await payEX(p, ex, picks);
@@ -809,7 +823,7 @@
     await wait(650);
     // 相手は「サポートの発動時」でチェーンして無効化できる
     let lastItem = item, responder = 1 - pi;
-    for (let r = 0; r < 4; r++) {
+    for (let r = 0; r < 24; r++) {
       if (S.over) break;
       const usable = usableResponses(responder, lastItem);
       if (!usable.length) break;
@@ -844,7 +858,7 @@
       if (!candidates.length) { resolve(null); return; }
       if (p.human) {
         S.targetMode = {
-          prompt, candidates: candidates.map(c => c.uid), optional: opts.optional !== false,
+          prompt, candidates: candidates.map(c => c.uid), optional: opts.optional !== false, label: opts.label || null,
           resolve: c => { if (S.targetMode) { S.targetMode = null; render(); } resolve(c || null); }
         };
         render();
@@ -862,7 +876,7 @@
         const c = findCard(uid);
         SFX.click();
         S.targetMode.resolve(c);
-      }
+      } else { SFX.error(); toast('光っているカードを選んでください'); }
       return;
     }
     if (S.response) {
@@ -876,6 +890,7 @@
     S.selectedUid = (S.selectedUid === uid) ? null : uid;
     SFX.select();
     render();
+    const cp = $('#contextPanel'); if (cp) cp.scrollTop = 0;
   }
 
   /* ============================================================
@@ -1026,7 +1041,7 @@
       if (a[0]) picks.push(a[0]);
     }
     if (ex.id === 'exnaruto' || ex.id === 'exsasuke' || ex.id === 'manda') {
-      const a = p.field.filter(c => !isEX(c) && !picks.includes(c)).sort((x, y) => scoreFor(1, x) - scoreFor(1, y));
+      const a = p.field.filter(c => !picks.includes(c)).sort((x, y) => scoreFor(1, x) - scoreFor(1, y));
       if (a[0]) picks.push(a[0]);
     }
     if (!picks.length) return;
@@ -1199,6 +1214,7 @@
     el.innerHTML = me.hand.map((c, i) => {
       const cls = ['hand-card'];
       if (S.selectedUid === c.uid) cls.push('selected');
+      if (S.targetMode && S.targetMode.candidates.includes(c.uid)) cls.push('targetpick');
       let tag = '';
       if (canAct && S.active === 0) {
         if (c.d.type === 'char' && !me.usedSummon && me.field.length < 5) { cls.push('can-play'); }
@@ -1300,7 +1316,8 @@
       html += `<p class="ctx-lead">光っているカードをタップして選んでください。</p><div class="act-btns">`;
       for (const uid of S.targetMode.candidates) {
         const c = findCard(uid); if (!c) continue;
-        html += `<button class="act-btn blue" data-target="${uid}"><span>${esc(cname(c))}${isLeader(c) ? '（リーダー）' : ''}</span><small>${isLeader(c) ? 'LP ' + Math.max(0, c.lp) : 'DMG ' + dmgOf(c) + ' / POW ' + powOf(c) + ' / HP ' + hpOf(c)}</small></button>`;
+        const lbl = S.targetMode.label ? S.targetMode.label(c) : cname(c) + (isLeader(c) ? '（リーダー）' : '');
+        html += `<button class="act-btn blue" data-target="${uid}"><span>${esc(lbl)}</span><small>${isLeader(c) ? 'LP ' + Math.max(0, c.lp) : 'DMG ' + dmgOf(c) + ' / POW ' + powOf(c) + ' / HP ' + hpOf(c)}</small></button>`;
       }
       if (S.targetMode.optional) html += `<button class="act-btn ghost" data-cancel-target="1">選ばない（やめる）</button>`;
       html += `</div>`;
@@ -1344,7 +1361,19 @@
       el.innerHTML = html; return;
     }
 
-    // 5) human main — this turn options
+    // 5) human main — selected card actions first (so they are visible without scrolling), then this turn options
+    currentActions = buildContextActions();
+    if (sel) {
+      html += `<div class="ctx-title"><i style="background:var(--orange)"></i>選択中：${esc(cname(sel))}</div>`;
+      if (currentActions.length) {
+        html += `<div class="act-btns">` + currentActions.map((a, i) => `<button class="act-btn ${a.cls || ''}" data-act="${i}"><span>${esc(a.label)}</span>${a.small ? `<small>${esc(a.small)}</small>` : ''}</button>`).join('') + `</div>`;
+      } else if (sel.zone === 'hand' || sel.zone === 'field' || sel.zone === 'sup' || sel.zone === 'leader') {
+        html += `<p class="ctx-lead">いまこのカードでできる操作はありません。</p>`;
+      } else {
+        html += `<p class="ctx-lead">${esc(sel.d.lines ? (sel.d.lines[0].t || sel.d.lines[0].k) : '')}</p>`;
+      }
+      html += `<div class="ctx-hr"></div>`;
+    }
     html += `<div class="ctx-title"><i></i>このターンできること</div>`;
     const atkReady = [...me.field.filter(c => canAttack(c)), ...(canAttack(me.leader) ? [me.leader] : [])].length;
     const rows = [
@@ -1356,21 +1385,7 @@
     rows.push({ ico: '⚔️', t: 'アタック', s: '相手リーダーかレスト中の相手キャラへ', st: me.turnNo < 2 ? '2ターン目から' : (atkReady ? `${atkReady}体OK` : 'なし'), cls: me.turnNo < 2 ? 'used' : (atkReady ? 'ok' : 'used') });
     rows.push({ ico: '♻️', t: '回復', s: 'リーダーをレストしてチャクラを全表に', st: canRecover(me) ? 'できる' : (me.turnNo < 2 ? '2ターン目から' : (chakraAvail(me) >= 5 ? '満タン' : 'リーダー使用済み')), cls: canRecover(me) ? 'ok' : 'used' });
     html += `<div class="ctx-list">` + rows.map(r => `<div class="ctx-item ${r.cls === 'ok' ? 'on' : ''}"><span class="ico">${r.ico}</span><span class="txt">${r.t}<small>${r.s}</small></span><span class="st ${r.cls}">${r.st}</span></div>`).join('') + `</div>`;
-
-    // selected card actions
-    currentActions = buildContextActions();
-    if (sel) {
-      html += `<div class="ctx-hr"></div><div class="ctx-title"><i style="background:var(--orange)"></i>選択中：${esc(cname(sel))}</div>`;
-      if (currentActions.length) {
-        html += `<div class="act-btns">` + currentActions.map((a, i) => `<button class="act-btn ${a.cls || ''}" data-act="${i}"><span>${esc(a.label)}</span>${a.small ? `<small>${esc(a.small)}</small>` : ''}</button>`).join('') + `</div>`;
-      } else if (sel.zone === 'hand' || sel.zone === 'field' || sel.zone === 'sup' || sel.zone === 'leader') {
-        html += `<p class="ctx-lead">いまこのカードでできる操作はありません。</p>`;
-      } else {
-        html += `<p class="ctx-lead">${esc(sel.d.lines ? (sel.d.lines[0].t || sel.d.lines[0].k) : '')}</p>`;
-      }
-    } else {
-      html += `<div class="ctx-hr"></div><p class="ctx-lead">手札や場のカードをタップすると、ここに「いまできる操作」が表示されます。</p>`;
-    }
+    if (!sel) html += `<div class="ctx-hr"></div><p class="ctx-lead">手札や場のカードをタップすると、ここに「いまできる操作」が表示されます。</p>`;
     el.innerHTML = html;
   }
 
@@ -1491,13 +1506,14 @@
   }
 
   function showResult() {
-    if (!S) return;
+    if (!S || !$('#home').classList.contains('hidden')) return;
     const win = S.winner === 0;
     const me = S.players[0];
     const rc = $('#resultCard');
     rc.classList.toggle('lose', !win);
     $('#resultTitle').textContent = win ? '勝利！' : '敗北…';
-    $('#resultSub').textContent = `${S.T}ターンで決着。${win ? 'ナルトの道は開けた！' : '次はもっと上手く戦える。'} `;
+    const winMsg = me.dk === 'N' ? 'ナルトの道は開けた！' : 'サスケの道は開けた！';
+    $('#resultSub').textContent = `${S.T}ターンで決着。${win ? winMsg : '次はもっと上手く戦える。'}`;
     $('#resultStats').innerHTML = `<div><b>${S.T}</b>ターン</div><div><b>${S.stats.attacks}</b>アタック</div><div><b>${S.stats.supports}</b>サポート発動</div><div><b>${Math.max(0, me.leader.lp)}</b>残りLIFE</div>`;
     $('#resultBackdrop').classList.remove('hidden');
   }
@@ -1563,7 +1579,7 @@
     $('#expandBackdrop').addEventListener('click', e => {
       if (e.target === $('#expandBackdrop')) { $('#expandBackdrop').classList.add('hidden'); return; }
       const x = e.target.closest('.xcard');
-      if (x) { $('#expandBackdrop').classList.add('hidden'); handleCardClick(+x.dataset.uid); }
+      if (x) { e.stopPropagation(); $('#expandBackdrop').classList.add('hidden'); handleCardClick(+x.dataset.uid); }
     });
 
     // result

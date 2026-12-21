@@ -336,6 +336,7 @@ img{display:block;}
 .hand-card.selected{transform:translateY(-30px) scale(1.13); z-index:21;}
 .hand-card.selected img{border-color:var(--orange); box-shadow:0 0 0 3px rgba(242,107,33,.45), 0 12px 24px rgba(50,72,108,.4);}
 .hand-card.can-play::after{content:""; position:absolute; inset:-4px; border-radius:12px; box-shadow:0 0 0 2px var(--orange), 0 0 16px rgba(242,107,33,.7); pointer-events:none; animation:pulse 1.4s infinite;}
+.hand-card.targetpick::after{content:""; position:absolute; inset:-4px; border-radius:12px; box-shadow:0 0 0 2px var(--blue), 0 0 16px rgba(47,107,228,.7); pointer-events:none; animation:pulse 1.4s infinite;}
 .hand-card .hc-tag{position:absolute; top:-8px; left:50%; transform:translateX(-50%); background:var(--orange); color:#fff; font-size:9.5px; font-weight:900; padding:1px 7px; border-radius:999px; white-space:nowrap; box-shadow:0 2px 5px rgba(0,0,0,.25); z-index:3;}
 .hand-card .hc-tag.ex{background:linear-gradient(90deg,#8e3dff,#d13dff);}
 
