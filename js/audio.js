@@ -47,6 +47,37 @@
   var lastError = null;
   var noiseBuf = null;
 
+  // ---------------------------------------------------------------- BGM（対戦中用 和風バトル曲）
+  // sounds/bgm-battle.mp3 を AudioBufferSourceNode(loop) でループ再生する独立チャンネル。
+  // SE とは別に ON/OFF・音量を設定でき、localStorage に保存する。
+  // 読み込み失敗・自動再生ブロック時はコンソールエラーを出さず静かにスキップする。
+  var BGM_URL = BASE + 'bgm-battle.mp3';
+  var BGM_KEY_ENABLED = 'nc_bgm_enabled';
+  var BGM_KEY_VOLUME = 'nc_bgm_volume';
+  var BGM_MAX_GAIN = 0.4;      // 音量100% -> Gain 0.4（既定70% = Gain 0.28：SEの邪魔をしない控えめ設定）
+  var bgmGain = null;          // BGMマスター（SEのコンプレッサーには通さず master へ直結）
+  var bgmBuffer = null;
+  var bgmLoading = null;
+  var bgmFailed = false;
+  var bgmActive = false;       // 対戦画面にいる間 true
+  var bgmSrc = null;
+  var bgmSrcGain = null;
+  var bgmPlaying = false;
+  var bgmStartErrors = 0;
+  var bgmLastError = null;
+  var bgmEnabled = true;       // デフォルトON（初回ユーザー操作後に解錠されて再生開始）
+  var bgmVolume = 70;          // 0-100
+
+  function readStore(k) { try { return global.localStorage.getItem(k); } catch (e) { return null; } }
+  function writeStore(k, v) { try { global.localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+  (function initBgmPrefs() {
+    var e = readStore(BGM_KEY_ENABLED);
+    if (e === '0' || e === 'false') bgmEnabled = false;
+    var v = readStore(BGM_KEY_VOLUME);
+    if (v != null && v !== '' && !isNaN(+v)) bgmVolume = Math.max(0, Math.min(100, +v));
+  })();
+  function bgmTargetGain() { return BGM_MAX_GAIN * (Math.max(0, Math.min(100, bgmVolume)) / 100); }
+
   function ensureCtx() {
     if (ctx) return ctx;
     var AC = global.AudioContext || global.webkitAudioContext;
@@ -64,8 +95,11 @@
       master.gain.value = 0.9;
       comp.connect(master);
       master.connect(ctx.destination);
+      bgmGain = ctx.createGain();
+      bgmGain.gain.value = bgmTargetGain();
+      bgmGain.connect(master);
     } catch (e) {
-      ctx = null; comp = null; master = null;
+      ctx = null; comp = null; master = null; bgmGain = null;
     }
     return ctx;
   }
@@ -116,8 +150,119 @@
   function unlock() {
     var c = ensureCtx();
     if (!c) return;
-    if (c.state === 'suspended') { try { c.resume(); } catch (e) { /* ignore */ } }
+    if (c.state === 'suspended') {
+      try {
+        var p = c.resume();
+        if (p && typeof p.then === 'function') p.then(function () { if (bgmActive && bgmEnabled) tryStartBgm(); }, function () { /* ignore */ });
+      } catch (e) { /* ignore */ }
+    }
     preload();
+    loadBgm(c); // 初回操作でBGMも裏読み込み（失敗しても静かに）
+    if (bgmActive && bgmEnabled && c.state === 'running') tryStartBgm();
+  }
+
+  // ---------------------------------------------------------------- BGM engine
+  function loadBgm(c) {
+    if (bgmBuffer) return Promise.resolve(true);
+    if (bgmLoading) return bgmLoading;
+    if (bgmFailed) return Promise.resolve(false);
+    bgmLoading = fetch(BGM_URL, { cache: 'force-cache' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.arrayBuffer();
+      })
+      .then(function (ab) {
+        return new Promise(function (resolve, reject) {
+          var settled = false;
+          var ok = function (b) { if (!settled) { settled = true; resolve(b); } };
+          var ng = function (e) { if (!settled) { settled = true; reject(e || new Error('decode failed')); } };
+          try {
+            var p = c.decodeAudioData(ab, ok, ng);
+            if (p && typeof p.then === 'function') p.then(ok, ng);
+          } catch (e) { ng(e); }
+        });
+      })
+      .then(function (buf) {
+        bgmBuffer = buf; bgmLoading = null; bgmFailed = false;
+        if (bgmActive && bgmEnabled) tryStartBgm();
+        return true;
+      })
+      .catch(function (e) {
+        bgmFailed = true; bgmLoading = null;
+        bgmLastError = e && e.message ? e.message : String(e);
+        return false; // 失敗は静かに諦める（コンソールエラーなし）
+      });
+    return bgmLoading;
+  }
+
+  function tryResumeBgm() {
+    if (!ctx) return;
+    try {
+      var p = ctx.resume();
+      if (p && typeof p.then === 'function') p.then(function () {
+        if (bgmActive && bgmEnabled && !bgmPlaying) tryStartBgm();
+      }, function () { /* autoplay block: wait for user gesture */ });
+    } catch (e) { /* ignore */ }
+  }
+
+  function tryStartBgm() {
+    if (!bgmActive || !bgmEnabled) return;
+    var c = ctx || ensureCtx();
+    if (!c || !bgmGain) return;
+    if (c.state !== 'running') { tryResumeBgm(); return; }
+    if (bgmPlaying) return;
+    if (!bgmBuffer) { loadBgm(c); return; }
+    try {
+      var t0 = c.currentTime;
+      var src = c.createBufferSource();
+      src.buffer = bgmBuffer;
+      src.loop = true;
+      var sg = c.createGain();
+      sg.gain.setValueAtTime(0.0001, t0);
+      sg.gain.linearRampToValueAtTime(1, t0 + 0.9); // フェードイン
+      src.connect(sg); sg.connect(bgmGain);
+      src.onended = function () {
+        try { sg.disconnect(); } catch (e) { /* ignore */ }
+        try { src.disconnect(); } catch (e) { /* ignore */ }
+        if (bgmSrc === src) { bgmSrc = null; bgmSrcGain = null; bgmPlaying = false; }
+      };
+      src.start(0);
+      bgmSrc = src; bgmSrcGain = sg; bgmPlaying = true;
+    } catch (e) {
+      bgmStartErrors++;
+      bgmLastError = e && e.message ? e.message : String(e);
+      bgmSrc = null; bgmSrcGain = null; bgmPlaying = false;
+    }
+  }
+
+  function stopBgm(dur) {
+    var c = ctx;
+    var src = bgmSrc, sg = bgmSrcGain;
+    bgmPlaying = false; bgmSrc = null; bgmSrcGain = null;
+    if (!c || !src) return;
+    var d = typeof dur === 'number' ? dur : 0.55;
+    try {
+      var t0 = c.currentTime;
+      if (sg) {
+        try { sg.gain.cancelScheduledValues(t0); } catch (e) { /* ignore */ }
+        try { sg.gain.setValueAtTime(Math.max(sg.gain.value || 0, 0.0001), t0); } catch (e) { /* ignore */ }
+        sg.gain.linearRampToValueAtTime(0.0001, t0 + d); // フェードアウト
+      }
+      src.stop(t0 + d + 0.05);
+    } catch (e) {
+      try { src.stop(); } catch (e2) { /* ignore */ }
+    }
+  }
+
+  function applyBgmVolume() {
+    var g = bgmTargetGain();
+    if (bgmGain && ctx) {
+      try {
+        bgmGain.gain.setTargetAtTime(g, ctx.currentTime, 0.03);
+      } catch (e) {
+        try { bgmGain.gain.value = g; } catch (e2) { /* ignore */ }
+      }
+    }
   }
 
   // ---------------------------------------------------------------- 再生（専用音源）
@@ -281,7 +426,39 @@
     };
   }
 
+  var BGM = {
+    start: function () { bgmActive = true; if (bgmEnabled) tryStartBgm(); },
+    stop: function () { bgmActive = false; stopBgm(0.55); },
+    setEnabled: function (on) {
+      bgmEnabled = !!on;
+      writeStore(BGM_KEY_ENABLED, bgmEnabled ? '1' : '0');
+      if (bgmEnabled) { if (bgmActive) tryStartBgm(); }
+      else stopBgm(0.25);
+    },
+    isEnabled: function () { return bgmEnabled; },
+    setVolume: function (v) {
+      var n = +v; if (isNaN(n)) return;
+      bgmVolume = Math.max(0, Math.min(100, n));
+      writeStore(BGM_KEY_VOLUME, String(Math.round(bgmVolume)));
+      applyBgmVolume();
+    },
+    getVolume: function () { return bgmVolume; },
+    isPlaying: function () { return bgmPlaying; },
+    isLoaded: function () { return !!bgmBuffer; },
+    unlock: function () { if (bgmActive && bgmEnabled) tryStartBgm(); },
+    preload: function () { var c = ensureCtx(); return c ? loadBgm(c) : Promise.resolve(false); },
+    status: function () {
+      return {
+        active: bgmActive, enabled: bgmEnabled, volume: bgmVolume,
+        gain: bgmTargetGain(), loaded: !!bgmBuffer, loading: !!bgmLoading,
+        failed: bgmFailed, playing: bgmPlaying, startErrors: bgmStartErrors,
+        lastError: bgmLastError, ctxState: ctx ? ctx.state : 'none'
+      };
+    }
+  };
+
   global.NC = global.NC || {};
+  global.NC.BGM = BGM;
   global.NC.SFX = new Proxy(SFX, {
     get: function (t, k) {
       if (k === 'setEnabled') return function (v) { enabled = !!v; if (enabled) unlock(); };

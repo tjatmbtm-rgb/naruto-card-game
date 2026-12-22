@@ -15,7 +15,7 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   /* ---------------- config ---------------- */
-  const config = { deck: 'N', order: 'first', mode: 'cpu', cam: 'front', sound: true, speed: 1, cutin: true };
+  const config = { deck: 'N', order: 'first', mode: 'cpu', cam: 'front', sound: true, bgm: true, bgmVol: 70, speed: 1, cutin: true };
   let pace = { paused: false, fast: false };
   let S = null;          // game state
   let uidSeq = 0;
@@ -305,6 +305,8 @@
     $('#game').classList.remove('hidden');
     window.scrollTo(0, 0); document.body.scrollTop = 0; document.documentElement.scrollTop = 0;
     setPauseUI(); setFastUI();
+    // 対戦画面にいる間だけBGMをフェードインでループ再生（設定OFFなら鳴らさない）
+    if (NC.BGM && NC.BGM.start) NC.BGM.start();
   }
 
   function startGame() {
@@ -2908,7 +2910,7 @@
       <ul>
         <li><b>← ホーム</b>：タイトルに戻る　／　<b>☰</b>：メニュー</li>
         <li><b>📷 正面</b>：盤面のカメラ角度を「正面／斜め」に切り替え</li>
-        <li><b>📖</b>：ルールブック　／　<b>🔊</b>：音のON/OFF　／　<b>⚙</b>：設定（演出速度など）</li>
+        <li><b>📖</b>：ルールブック　／　<b>🔊</b>：効果音のON/OFF　／　<b>🎵</b>：BGMのON/OFF　／　<b>⚙</b>：設定（BGM音量・演出速度など）</li>
         <li><b>ターン終了 →</b>：自分のメインを終えて相手にターンを渡す</li>
         <li><b>🔍 拡大</b>：手札を大きく見る　／　<b>↺ やり直し</b>：同じ設定で最初から</li>
       </ul>
@@ -2917,6 +2919,10 @@
   function settingsHTML() {
     return `<div class="setting-row"><div><b>🔊 音量（SE）</b><div style="font-size:11.5px">操作音・効果音（和太鼓・琴・鈴など和風サウンド／ユーザー操作後に再生）</div></div>
         <div class="seg" id="setSoundSeg"><button data-sound="on" class="${config.sound ? 'selected' : ''}">ON</button><button data-sound="off" class="${!config.sound ? 'selected' : ''}">OFF</button></div></div>
+      <div class="setting-row"><div><b>🎵 BGM（対戦中の和風バトル曲）</b><div style="font-size:11.5px">対戦中だけループ再生（ホームに戻るとフェードアウト／ユーザー操作後に再生）</div></div>
+        <div class="seg" id="setBgmSeg"><button data-bgm="on" class="${config.bgm ? 'selected' : ''}">ON</button><button data-bgm="off" class="${!config.bgm ? 'selected' : ''}">OFF</button></div></div>
+      <div class="setting-row"><div><b>🎚️ BGM音量</b><div style="font-size:11.5px">効果音（SE）とは別に調整できます（初期値 70%）</div></div>
+        <div class="bgm-vol-wrap"><input type="range" id="setBgmVol" min="0" max="100" step="5" value="${config.bgmVol}" aria-label="BGM音量"><span id="setBgmVolVal">${config.bgmVol}%</span></div></div>
       <div class="setting-row"><div><b>✨ カットイン演出</b><div style="font-size:11.5px">忍術・割り込み時のフラッシュ／斜め帯・波紋</div></div>
         <div class="seg" id="setCutinSeg"><button data-cutin="on" class="${config.cutin !== false ? 'selected' : ''}">ON</button><button data-cutin="off" class="${config.cutin === false ? 'selected' : ''}">OFF</button></div></div>
       <div class="setting-row"><div><b>⏩ 演出速度</b><div style="font-size:11.5px">CPUや効果処理の進み方</div></div>
@@ -2938,9 +2944,17 @@
 
   function bindModalEvents() {
     const body = $('#modalBody');
+    body.addEventListener('input', e => {
+      const t = e.target;
+      if (t && t.id === 'setBgmVol') {
+        setBgmVol(parseInt(t.value, 10));
+        const v = $('#setBgmVolVal'); if (v) v.textContent = config.bgmVol + '%';
+      }
+    });
     body.addEventListener('click', e => {
       const t = e.target.closest('button'); if (!t) return;
       if (t.dataset.sound) { setSound(t.dataset.sound === 'on'); openModal('設定', settingsHTML()); }
+      if (t.dataset.bgm) { setBgm(t.dataset.bgm === 'on'); openModal('設定', settingsHTML()); }
       if (t.dataset.cutin) {
         config.cutin = t.dataset.cutin === 'on';
         if (!config.cutin) hideCutin();
@@ -2988,6 +3002,26 @@
     const bs = $('#btnSound'); if (bs) bs.setAttribute('aria-pressed', on ? 'true' : 'false');
     if (on) SFX.click();
   }
+  function setBgm(on) {
+    config.bgm = on;
+    if (NC.BGM && NC.BGM.setEnabled) NC.BGM.setEnabled(on);
+    syncBgmUI();
+  }
+  function setBgmVol(v) {
+    if (isNaN(v)) return;
+    config.bgmVol = Math.max(0, Math.min(100, v));
+    if (NC.BGM && NC.BGM.setVolume) NC.BGM.setVolume(config.bgmVol);
+  }
+  function syncBgmUI() {
+    const on = !!config.bgm;
+    const icon = $('#bgmIcon'); if (icon) icon.textContent = on ? '🎵' : '🔕';
+    const bb = $('#btnBgm');
+    if (bb) {
+      bb.setAttribute('aria-pressed', on ? 'true' : 'false');
+      bb.classList.toggle('is-off', !on);
+      bb.title = on ? '🎵 BGM ON（クリックでOFF）' : '🎵 BGM OFF（クリックでON）';
+    }
+  }
   function setCam(mode) {
     config.cam = mode;
     $('#game').classList.toggle('cam-flat', mode === 'flat');
@@ -3005,6 +3039,7 @@
     hideCutin();
     $('#game').classList.remove('banner-on');
     $('#game').classList.add('hidden');
+    if (NC.BGM && NC.BGM.stop) NC.BGM.stop();
     $('#home').classList.remove('hidden');
     $('#resultBackdrop').classList.add('hidden');
     $('#expandBackdrop').classList.add('hidden');
@@ -3074,6 +3109,7 @@
     $('#btnCam').addEventListener('click', () => { setCam(config.cam === 'flat' ? 'front' : 'flat'); SFX.click(); });
     $('#btnBook').addEventListener('click', openGuide);
     $('#btnSound').addEventListener('click', () => setSound(!config.sound));
+    $('#btnBgm').addEventListener('click', () => { setBgm(!config.bgm); SFX.click(); });
     $('#btnSettings').addEventListener('click', openSettings);
     $('#guideBtn').addEventListener('click', openGuide);
     const hintBtn = $('#hintBtn'); if (hintBtn) hintBtn.addEventListener('click', () => { SFX.click(); openModal('課題とヒント', hintHTML()); });
@@ -3237,6 +3273,11 @@
     bindEvents();
     setupNet();
     setSound(true);
+    if (NC.BGM) {
+      if (NC.BGM.isEnabled) config.bgm = NC.BGM.isEnabled();
+      if (NC.BGM.getVolume) config.bgmVol = NC.BGM.getVolume();
+    }
+    syncBgmUI();
     setCam('front');
     render();
   }
