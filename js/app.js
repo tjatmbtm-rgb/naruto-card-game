@@ -2593,7 +2593,7 @@
       <div class="note-box">非公式のファン体験ゲームです。公式公開のSAMPLE画像を使用しています。</div>`;
   }
   function settingsHTML() {
-    return `<div class="setting-row"><div><b>🔊 音量（SE）</b><div style="font-size:11.5px">操作音・効果音（Web Audio・ユーザー操作後に再生）</div></div>
+    return `<div class="setting-row"><div><b>🔊 音量（SE）</b><div style="font-size:11.5px">操作音・効果音（和太鼓・琴・鈴など和風サウンド／ユーザー操作後に再生）</div></div>
         <div class="seg" id="setSoundSeg"><button data-sound="on" class="${config.sound ? 'selected' : ''}">ON</button><button data-sound="off" class="${!config.sound ? 'selected' : ''}">OFF</button></div></div>
       <div class="setting-row"><div><b>✨ カットイン演出</b><div style="font-size:11.5px">忍術・割り込み時のフラッシュ／斜め帯・波紋</div></div>
         <div class="seg" id="setCutinSeg"><button data-cutin="on" class="${config.cutin !== false ? 'selected' : ''}">ON</button><button data-cutin="off" class="${config.cutin === false ? 'selected' : ''}">OFF</button></div></div>
