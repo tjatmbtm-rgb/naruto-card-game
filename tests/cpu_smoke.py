@@ -40,7 +40,7 @@ STATE = r"""() => {
 
 def wait(page, pred, desc, timeout=20000):
     t0 = time.time(); last = None
-    while time.time() - t0 < timeout:
+    while (time.time() - t0) * 1000 < timeout:
         last = page.evaluate(STATE)
         if last and pred(last):
             return last
@@ -62,15 +62,24 @@ def main():
                 pg.evaluate("() => window.__NC.setConfig({ speed: 0.12 })")
                 pg.click('.deck-choice[data-deck="N"]')
                 pg.click('#startBtn')
+                # 開始時の手札引き直し（マリガン）: 初期5枚が表示 → 「5枚引き直す」を選択
+                pg.wait_for_selector('#mulliganBackdrop:not(.hidden)', timeout=5000)
+                pre_hand = pg.evaluate('window.__NC.getState().players[0].hand.map(c => c.uid)')
+                assert len(pre_hand) == 5, pre_hand
+                assert pg.locator('#mulliganHand .m-card').count() == 5
+                pg.click('#mulliganRedraw')
                 s = wait(pg, lambda s: s['T'] == 1 and s['active'] == 0 and not s['busy'], 'T1')
                 assert s['online'] is None
+                post_hand = pg.evaluate('window.__NC.getState().players[0].hand.map(c => c.uid)')
+                assert len(post_hand) == 6, post_hand  # 引き直し5枚 + 先攻1ドロー
+                assert post_hand[:5] != pre_hand, (pre_hand, post_hand)
                 # 召喚
                 ch = next(c for c in s['hand'] if c['id'] not in ('bunta', 'exnaruto'))
                 pg.locator('#myHand .hand-card[data-uid="%d"]' % ch['uid']).click()
                 pg.locator('#contextPanel .act-btn', has_text='登場させる').click()
                 s = wait(pg, lambda s: s['phase'] == 'main' and not s['busy'] and len(s['field']) == 1, 'summon')
                 # サポートセット
-                sup = next(c for c in s['hand'] if c['id'] in ('hinata', 'shikamaru', 'choji', 'jiraiya', 'naruto', 'kakashi') and c['uid'] != ch['uid'])
+                sup = next(c for c in s['hand'] if c['id'] in ('hinata', 'shikamaru', 'choji', 'jiraiya', 'naruto', 'kakashi', 'ino') and c['uid'] != ch['uid'])
                 pg.locator('#myHand .hand-card[data-uid="%d"]' % sup['uid']).click()
                 pg.locator('#contextPanel .act-btn', has_text='サポートにセット').click()
                 s = wait(pg, lambda s: s['phase'] == 'main' and not s['busy'] and len(s['sup']) == 1, 'support')
@@ -118,7 +127,7 @@ def main():
                 pm.screenshot(path=os.path.join(ROOT, 'tests', 'screenshots', '11_home_mobile_online.png'))
                 ctx2.close()
                 ctx.close()
-                print('[OK] CPU mode: summon / support / endTurn / CPU turn / leader attack all worked')
+                print('[OK] CPU mode: opening mulligan redraw / summon / support / endTurn / CPU turn / leader attack all worked')
             finally:
                 b.close()
     finally:

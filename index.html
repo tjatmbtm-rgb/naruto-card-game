@@ -85,6 +85,7 @@
         <div class="setup-note">
           <span>⚡ 後攻はLIFE +2（17）でスタート</span>
           <span>🎴 デッキ30枚・チャクラ5枚・登場カード1枚・手札5枚</span>
+          <span>🔄 開始時に1回だけ5枚引き直しOK（先攻・後攻とも）</span>
           <span id="noteCpu">🤖 CPUは相手デッキを自動選択</span>
           <span id="noteOnline" class="hidden">🌐 同じデッキどうしでも対戦OK・相手が切断すると不戦勝</span>
         </div>
@@ -332,6 +333,21 @@
       <button id="cutinSkip" class="cutin-skip" type="button">スキップ ⏭</button>
     </div>
   </section>
+
+  <!-- ================= MULLIGAN (opening hand redraw) ================= -->
+  <div class="mulligan-backdrop hidden" id="mulliganBackdrop">
+    <div class="mulligan-card" id="mulliganCard" role="dialog" aria-modal="true" aria-labelledby="mulliganTitle">
+      <div class="mulligan-kicker">OPENING HAND</div>
+      <h2 id="mulliganTitle">最初の手札（5枚）</h2>
+      <p id="mulliganText">先攻・後攻とも1回だけ、5枚まとめて山札に戻してシャッフルし、引き直せます。</p>
+      <div class="mulligan-hand" id="mulliganHand"></div>
+      <div class="mulligan-status" id="mulliganStatus"></div>
+      <div class="mulligan-actions">
+        <button id="mulliganRedraw" class="pill-btn mulligan-redraw" type="button">🔄 5枚引き直す</button>
+        <button id="mulliganKeep" class="start-btn small" type="button"><span>このまま開始する</span><i>→</i></button>
+      </div>
+    </div>
+  </div>
 
   <!-- ================= MODALS ================= -->
   <div class="modal-backdrop hidden" id="modalBackdrop">

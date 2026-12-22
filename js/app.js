@@ -23,6 +23,7 @@
   let toastTimer = null;
   let promptSeq = 0;
   let cutinSeq = 0, cutinTimer = null, lastGuestCutinSeq = 0;
+  let guestMulliganId = null, guestMulliganSent = false;
   let popupPickUid = null, rippleSeq = 0;
   const NCNet = window.NCNet || null;
   const QS = new URLSearchParams(location.search);
@@ -162,6 +163,129 @@
     for (let k = 0; k < 5; k++) { const c = p1.deck.shift(); c.zone = 'hand'; p1.hand.push(c); }
   }
 
+  /* ---------------- opening mulligan（開始時の手札引き直し） ---------------- */
+  function performMulligan(p) {
+    // 手札5枚を山札に戻してシャッフルし、新しく5枚ドローする
+    while (p.hand.length) { const c = p.hand.pop(); c.zone = 'deck'; p.deck.push(c); }
+    shuffle(p.deck);
+    for (let k = 0; k < 5; k++) {
+      const c = p.deck.shift(); if (!c) break;
+      c.zone = 'hand'; p.hand.push(c);
+    }
+  }
+  function shouldCpuMulligan(p) {
+    // CPUの自然な基準：登場できるEX以外のキャラが少ない／低パワーばかりなら引き直す
+    const chars = p.hand.filter(c => c.d.type === 'char');
+    if (chars.length <= 1) return true;
+    if (!chars.some(c => c.d.pow >= 6)) return true;
+    return false;
+  }
+  function promptMulligan(pi) {
+    return new Promise(resolve => {
+      if (!S || !S.mulligan) { resolve(false); return; }
+      S.mulligan.waiting = pi;
+      S.mulligan.resolve = resolve;
+      render();
+    });
+  }
+  function chooseMulligan(redraw) {
+    if (!S) return;
+    if (S.online === 'guest') {
+      if (!S.view || S.view.mode !== 'mulligan' || !S.view.mulligan || !S.view.mulligan.pending) return;
+      if (guestMulliganSent) return;
+      SFX.click();
+      guestMulliganSent = true;
+      render();
+      sendToHost({ t: 'mulligan', id: S.view.mulligan.id, keep: !redraw });
+      return;
+    }
+    if (!S.mulligan) return;
+    if (S.mulligan.waiting !== 0 || S.mulligan.decided[0]) return;
+    SFX.click();
+    S.mulligan.decided[0] = true; S.mulligan.redraw[0] = !!redraw; S.mulligan.waiting = null;
+    render();
+    const res = S.mulligan.resolve; S.mulligan.resolve = null;
+    if (res) res(!!redraw);
+  }
+  function abortMulliganPrompts() {
+    if (!S) return;
+    if (S.mulligan && S.mulligan.resolve) { const r = S.mulligan.resolve; S.mulligan.resolve = null; r(false); }
+    if (S.remotePrompt && S.remotePrompt.kind === 'mulligan') { const rp = S.remotePrompt; S.remotePrompt = null; rp.resolve(true); }
+  }
+  function renderMulligan() {
+    const bd = $('#mulliganBackdrop'); if (!bd) return;
+    let show = false, decided = false, online = false, starting = false, title = '最初の手札（5枚）';
+    if (S && !S.over) {
+      if (S.online === 'guest') {
+        online = true;
+        show = !!(S.view && S.view.mode === 'mulligan');
+        if (show) {
+          const m = S.view.mulligan || {};
+          if (m.id != null && m.id !== guestMulliganId) { guestMulliganId = m.id; guestMulliganSent = false; }
+          starting = !!m.starting;
+          decided = !!(guestMulliganSent || m.id == null);
+          title = '最初の手札（5枚）｜オンライン対戦';
+        }
+      } else if (S.phase === 'mulligan' && S.mulligan) {
+        online = !!S.online;
+        show = true;
+        starting = !!S.mulligan.starting;
+        decided = !!S.mulligan.decided[0];
+        if (online) title = '最初の手札（5枚）｜オンライン対戦';
+      }
+    }
+    bd.classList.toggle('hidden', !show);
+    if (!show) return;
+    const hand = (S.players[0] && S.players[0].hand) || [];
+    const hEl = $('#mulliganHand');
+    if (hEl) hEl.innerHTML = hand.map(c => `<div class="m-card"><img src="${cardImg(c)}" alt="${esc(cname(c))}" draggable="false"><span>${esc(cname(c))}</span></div>`).join('');
+    const tr = $('#mulliganTitle'); if (tr) tr.textContent = title;
+    const tx = $('#mulliganText');
+    if (tx) tx.textContent = (decided && starting) ? '手札を確認しています…' : (decided ? '選択しました。相手の準備ができたら対戦開始です。' : '先攻・後攻とも1回だけ、5枚まとめて山札に戻してシャッフルし、引き直せます。');
+    const rb = $('#mulliganRedraw'), kb = $('#mulliganKeep');
+    if (rb) rb.disabled = decided;
+    if (kb) kb.disabled = decided;
+    const st = $('#mulliganStatus');
+    if (st) st.textContent = decided ? (starting ? '対戦を開始します…' : '選択を送信しました。相手の選択を待っています…') : '';
+  }
+  async function beginMulliganOffline() {
+    const st = S;
+    const p0 = S.players[0], p1 = S.players[1];
+    const cpuRedraw = shouldCpuMulligan(p1);
+    S.mulligan.decided[1] = true; S.mulligan.redraw[1] = cpuRedraw;
+    const humanRedraw = await promptMulligan(0);
+    if (S !== st || !S || S.over) return;
+    if (humanRedraw) { performMulligan(p0); log('あなた：手札5枚を引き直した'); }
+    else log('あなた：手札をキープ');
+    if (cpuRedraw) { performMulligan(p1); log('CPU：手札5枚を引き直した'); }
+    else log('CPU：手札をキープ');
+    S.mulligan.starting = true;
+    render();
+    await wait(350);
+    if (S !== st || !S || S.over) return;
+    beginTurn(st.firstPlayer);
+  }
+  async function startOnlineMulligan() {
+    const st = S;
+    const guestP = remotePromptMulligan(1);
+    const hostP = promptMulligan(0);
+    const [hostRedraw, guestRedraw] = await Promise.all([hostP, guestP]);
+    if (S !== st || !S || S.over) return;
+    const p0 = S.players[0], p1 = S.players[1];
+    if (hostRedraw) { performMulligan(p0); log('あなた：手札5枚を引き直した'); }
+    else log('あなた：手札をキープ');
+    if (guestRedraw) { performMulligan(p1); log('相手：手札5枚を引き直した'); }
+    else log('相手：手札をキープ');
+    S.mulligan.decided[0] = true; S.mulligan.decided[1] = true; S.mulligan.starting = true;
+    S.remotePrompt = null;
+    stopOppWatchdog();
+    setStatus(st.firstPlayer === 0 ? 'あなたの番' : '相手の番', 'メイン', '');
+    render(); broadcastNow();
+    await wait(350);
+    if (S !== st || !S || S.over) return;
+    beginTurn(st.firstPlayer);
+  }
+
   function showGameScreen() {
     $('#resultBackdrop').classList.add('hidden');
     $('#expandBackdrop').classList.add('hidden');
@@ -183,8 +307,11 @@
     showGameScreen();
     updateNetBadge();
     log('対戦開始！ あなた：' + DECKS[p0.dk].name + ' ／ CPU：' + DECKS[p1.dk].name + ' ／ ' + (humanFirst ? 'あなたが先攻' : 'CPUが先攻'));
+    S.phase = 'mulligan'; S.busy = true;
+    S.mulligan = { decided: [false, false], redraw: [false, false], waiting: null, resolve: null };
+    setStatus('手札の引き直し', '1回だけ引き直せます', '');
     render();
-    beginTurn(humanFirst ? 0 : 1);
+    beginMulliganOffline();
   }
 
   /* ---------------- ONLINE (host authoritative) ---------------- */
@@ -212,9 +339,11 @@
     showGameScreen();
     updateNetBadge();
     log('対戦開始！ あなた：' + DECKS[p0.dk].name + ' ／ 相手：' + DECKS[p1.dk].name + ' ／ ' + (hostFirst ? 'あなたが先攻' : '相手が先攻') + ' ／ シード ' + seed);
+    S.phase = 'mulligan'; S.busy = true;
+    S.mulligan = { decided: [false, false], redraw: [false, false], waiting: null, resolve: null };
+    setStatus('手札の引き直し', hostFirst ? 'あなたが先攻' : '相手が先攻', '');
     render();
-    broadcastNow();
-    beginTurn(hostFirst ? 0 : 1);
+    startOnlineMulligan();
   }
 
   function drawCards(p, n, silent) {
@@ -248,6 +377,7 @@
   async function beginTurn(pi) {
     if (S.over) return;
     const p = S.players[pi];
+    S.mulligan = null;
     S.active = pi; S.T++; p.turnNo++;
     p.leader.rested = false;
     p.field.forEach(c => { c.rested = false; });
@@ -389,9 +519,14 @@
       } else log('→ デッキ・トラッシュに対象なし');
     }
     if (card.id === 'exsasuke') {
-      const cands = allFieldChars().filter(c => c !== card);
-      const pick = await chooseTarget(p, 'EXサスケ：KOするキャラを1枚選ぶ', cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
-      if (pick) { log(`→ ${cname(pick)} をKO`); koCard(pick); render(); await wait(450); }
+      const opp = S.players[1 - pi];
+      const cands = [opp.leader, ...opp.field];
+      const pick = await chooseTarget(p, 'EXサスケ：アタック不可にする相手のリーダーかキャラを1体選ぶ（次の相手ターン終了時まで）', cands, { optional: false, cpuPick: cs => cpuPickExSasukeTarget(pi, cs) });
+      if (pick) {
+        pick.noAtk = (S.active === pick.owner) ? S.T + 2 : S.T + 1;
+        log(`→ ${cname(pick)} は次の相手ターン終了までアタックできない`); toast(`${cname(pick)} アタック不可`);
+      }
+      render(); await wait(400);
     }
     if (card.id === 'itachi') {
       const list = [S.players[0].leader, S.players[1].leader, ...allFieldChars()];
@@ -455,7 +590,7 @@
       choji: 'このカードを登場させ、選んだキャラのパワーをこのターン中2倍にする。',
       naruto: 'キャラすべてをKOする。',
       hinata: 'EX以外のキャラ1枚を選び、KOする。',
-      kakashi: 'サポートの発動を無効にする。その後、自分のライフを2減らす。',
+      kakashi: 'サポートの発動を無効にする。その後、自分のライフを1減らす。',
       jiraiya: 'レスト状態のキャラを2枚まで選び、KOする。',
       sasuke: 'キャラすべてをKOする。',
       karin: 'このカードを登場させ、ライフを2得る。',
@@ -646,8 +781,8 @@
       case 'kakashi': {
         const prev = findPrevItem(idx);
         if (prev) { prev.negated = true; log(`→「${prev.short}」を無効化`); toast(`雷切！「${prev.short}」無効`); }
-        p.leader.lp = Math.max(0, p.leader.lp - 2); SFX.hit();
-        log(`→ ${pn(p)}のライフ-2（LP ${p.leader.lp}）`); render(); await wait(550);
+        p.leader.lp = Math.max(0, p.leader.lp - 1); SFX.hit();
+        log(`→ ${pn(p)}のライフ-1（LP ${p.leader.lp}）`); render(); await wait(550);
         break;
       }
       case 'shisui': {
@@ -768,6 +903,25 @@
       render(); broadcastNow();
       startOppWatchdog('guest_response');
     });
+  }
+  /* オンライン: ゲストの開始時引き直し（keep=true: そのまま / false: 5枚引き直す） */
+  function remotePromptMulligan(pi) {
+    return new Promise(resolve => {
+      const id = ++promptSeq;
+      S.remotePrompt = {
+        id, kind: 'mulligan',
+        // keep=true（そのまま）→ false（引き直さない）／keep=false（引き直す）→ true を返す
+        resolve: keep => { S.remotePrompt = null; stopOppWatchdog(); render(); resolve(!keep); }
+      };
+      startOppWatchdog('guest_mulligan');
+      render(); broadcastNow();
+    });
+  }
+  function cpuPickExSasukeTarget(pi, cs) {
+    const opp = cs.filter(c => c.owner !== pi);
+    const pool = opp.length ? opp : cs;
+    const val = c => (c.noAtk >= S.T + 1 ? -100 : 0) + dmgOf(c) * 8 + powOf(c) + (isLeader(c) ? 2 : 0);
+    return pool.slice().sort((a, b) => val(b) - val(a))[0] || null;
   }
   function remoteChooseTarget(p, prompt, candidates, opts) {
     opts = opts || {};
@@ -1168,6 +1322,15 @@
       v.mode = 'over';
       v.ui = { main: '対戦終了', sub: '', cls: '' };
       v.banner = null;
+    } else if (S.phase === 'mulligan') {
+      v.mode = 'mulligan';
+      v.busy = true;
+      v.mulligan = {
+        id: S.remotePrompt && S.remotePrompt.kind === 'mulligan' ? S.remotePrompt.id : null,
+        pending: !!(S.remotePrompt && S.remotePrompt.kind === 'mulligan'),
+        starting: !!(S.mulligan && S.mulligan.starting)
+      };
+      v.banner = null;
     } else if (S.remotePrompt) {
       if (S.remotePrompt.kind === 'target') {
         v.mode = 'target';
@@ -1247,7 +1410,7 @@
     const p0 = mkP(snap.players[1], 0); // ホスト側 player[1]（自分）を players[0] へ
     const p1 = mkP(snap.players[0], 1);
     const myActive = 1 - snap.active;
-    const phase = v.mode === 'main' ? 'main' : (v.mode === 'resolving' ? 'resolving' : (v.mode === 'response' ? 'response' : 'attack'));
+    const phase = v.mode === 'main' ? 'main' : (v.mode === 'resolving' ? 'resolving' : (v.mode === 'response' ? 'response' : (v.mode === 'mulligan' ? 'mulligan' : 'attack')));
     const newS = {
       config: { speed: config.speed }, online: 'guest', seed: snap.seed,
       players: [p0, p1], active: myActive, T: snap.T, phase,
@@ -1305,6 +1468,9 @@
     if (!$('#game').classList.contains('hidden')) updateNetBadge();
     // 相手（ホスト）の操作待ちの間だけ見守りタイマーをリセット
     if (S.over) stopOppWatchdog();
+    else if (v.mode === 'mulligan') {
+      if (v.mulligan && v.mulligan.pending) stopOppWatchdog(); else startOppWatchdog('host_turn');
+    }
     else if (v.mode === 'wait' || v.mode === 'resolving') startOppWatchdog('host_turn');
     else stopOppWatchdog();
     const rv = v.result || snap.result;
@@ -1353,6 +1519,13 @@
       rp.resolve(findCard(data.uid));
       return;
     }
+    if (data.t === 'mulligan') {
+      const rp = S.remotePrompt;
+      if (!rp || rp.kind !== 'mulligan' || rp.id !== data.id) { broadcastNow(); return; }
+      if (S.mulligan) { S.mulligan.decided[1] = true; S.mulligan.redraw[1] = !data.keep; }
+      rp.resolve(!!data.keep);
+      return;
+    }
   }
 
   /* ---------------- opponent watchdog (timeouts) ---------------- */
@@ -1369,8 +1542,10 @@
     if (S.online === 'host') {
       if (kind === 'guest_turn' && !(S.remote && S.remote.active && S.active === 1 && S.phase === 'main')) return;
       if ((kind === 'guest_response' || kind === 'guest_target') && !S.remotePrompt) return;
+      if (kind === 'guest_mulligan' && !(S.remotePrompt && S.remotePrompt.kind === 'mulligan')) return;
     } else {
-      if (kind === 'host_turn' && S.view && S.view.mode !== 'wait' && S.view.mode !== 'resolving') return;
+      if (kind === 'host_turn' && S.view && S.view.mode !== 'wait' && S.view.mode !== 'resolving' && S.view.mode !== 'mulligan') return;
+      if (kind === 'host_turn' && S.view && S.view.mode === 'mulligan' && S.view.mulligan && S.view.mulligan.pending) return;
     }
     const secs = Math.round(NET_TIMEOUT_MS / 1000);
     openModal('応答がありません', `
@@ -1388,6 +1563,7 @@
     if (matchState === 'searching') { matchFail('マッチングが中断されました。もう一度お試しください。'); return; }
     if (!S || !S.online || S.over) return;
     S.over = true; S.phase = 'over'; S.winner = 0; S.disconnect = true;
+    abortMulliganPrompts();
     log('相手が切断しました（不戦勝）');
     if (S.online === 'host') {
       broadcastNow();
@@ -1520,7 +1696,7 @@
       const dangerous = ['hinata', 'jiraiya', 'orochimaru', 'sakura', 'shikamaru', 'karin'].includes(src) ||
         (['naruto', 'sasuke'].includes(src) && sumScore(p) >= sumScore(S.players[1 - pi]));
       if (!dangerous) return null;
-      return find('shisui') || (p.leader.lp > 6 ? find('kakashi') : null);
+      return find('shisui') || (p.leader.lp > 3 ? find('kakashi') : null);
     }
     const att = lastItem.attacker, target = lastItem.target;
     const isCharAtt = !isLeader(att), isLeaderTarget = isLeader(target);
@@ -1894,6 +2070,7 @@
     const me = S.players[0], opp = S.players[1];
     const myLp = Math.max(0, me.leader.lp), oppLp = Math.max(0, opp.leader.lp);
     if (S.over) return { text: S.winner === 0 ? '勝利！ お見事！' : '敗北… もう一度挑戦しよう。', detail: '' };
+    if (S.phase === 'mulligan') return { text: '最初の手札を確認。1回だけ5枚まとめて引き直せます。', detail: '「このまま開始する」か「5枚引き直す」を選ぼう。' };
     if (S.response && S.response.player === 0) {
       const li = S.response.lastItem;
       if (S.response.viewData) {
@@ -1949,9 +2126,11 @@
       </div>
       <h3>💡 ヒント</h3>
       <ul>
+        <li>対戦開始直後の最初の手札5枚は、先攻・後攻とも1回だけ「5枚引き直す」ことができる（同じ手札を戻してシャッフルし5枚ドロー）。</li>
         <li>相手のアタックや忍術には、伏せ札のサポートで割り込める（カットイン）。解決は最後に発動したものから逆順。</li>
         <li>チャクラは使うと戻らない。第2ターン以降はリーダーをレストして全回復できる。</li>
-        <li>EXキャラは条件を満たすキャラをトラッシュに置くと登場できる。</li>
+        <li>EXキャラは条件を満たすキャラをトラッシュに置くと登場できる。うちはサスケ(EX)は相手のリーダーかキャラ1体を次の相手ターン終了までアタック不可にする。</li>
+        <li>「アタック不可」のカードは、指定されたターンの終了まで攻撃できない（盤面に「アタック不可」バッジ表示）。</li>
         <li>「↺ やり直し」で同じ設定のまま最初からやり直せる。</li>
       </ul>`;
   }
@@ -1982,6 +2161,7 @@
     renderContext();
     renderIntercept();
     renderHint();
+    renderMulligan();
     renderBoardPopup();
     requestAnimationFrame(() => { renderArrows(); renderRipples(); positionBoardPopup(); });
     if (S.online === 'host') scheduleBroadcast();
@@ -2020,6 +2200,7 @@
     updateNetBadge();
     const btn = $('#endTurnBtn'), lbl = $('#endTurnLabel');
     if (S.over) { btn.disabled = true; lbl.textContent = '対戦終了'; }
+    else if (S.phase === 'mulligan') { btn.disabled = true; lbl.textContent = '手札の引き直し'; }
     else if (S.active === 0 && S.phase === 'main' && !S.busy) { btn.disabled = false; lbl.innerHTML = 'ターン終了 →'; }
     else if (S.active === 1) { btn.disabled = true; lbl.innerHTML = '<span class="spinner"></span> 相手の操作中'; }
     else { btn.disabled = true; lbl.innerHTML = (S.phase === 'resolving') ? '解決中…' : 'ターン終了 →'; }
@@ -2219,7 +2400,10 @@
       if (c.rested) html += `<p><span class="k gray">状態</span><span class="tx">レスト</span></p>`;
       if (c.pm || c.dbl) html += `<p><span class="k gray">補正</span><span class="tx">パワー ${c.dbl ? '×2' : ''}${c.pm ? '+' + c.pm : ''}（現在 ${powOf(c)}）</span></p>`;
       if (c.imm) html += `<p><span class="k gray">状態</span><span class="tx">相手のサポート効果を受けない</span></p>`;
-      if (c.noAtk >= S.T) html += `<p><span class="k gray">状態</span><span class="tx">このターン中アタック不可</span></p>`;
+      if (c.noAtk >= S.T) {
+        const left = c.noAtk - S.T + 1;
+        html += `<p><span class="k gray">状態</span><span class="tx">${left >= 2 ? 'アタック不可（相手の次のターン終了まで）' : 'このターン中アタック不可'}</span></p>`;
+      }
       tx.innerHTML = html;
     }
     tx.scrollTop = 0;
@@ -2286,6 +2470,12 @@
       rev.forEach((it) => {
         html += `<div class="queue-row ${it.now ? 'now' : ''} ${it.done ? 'done' : ''}"><span class="qn">${it.n}</span><span>${esc(it.short)}${it.negated ? '（無効）' : ''}</span></div>`;
       });
+      el.innerHTML = html; return;
+    }
+
+    if (S.phase === 'mulligan') {
+      const gm = S.online === 'guest' && S.view && S.view.mulligan;
+      html += `<div class="ctx-title"><i style="background:var(--orange)"></i>最初の手札</div><p class="ctx-lead">${gm && !gm.pending ? '選択を送信しました。相手の準備ができたら対戦開始です。' : '1回だけ5枚まとめて山札に戻してシャッフルし、引き直せます。上の画面で「5枚引き直す」か「このまま開始する」を選んでください。'}</p>`;
       el.innerHTML = html; return;
     }
 
@@ -2382,6 +2572,7 @@
       </ul>
       <h3>🎮 基本の操作</h3>
       <ol>
+        <li><b>開始時の引き直し</b>：対戦開始直後、最初の手札5枚が表示されます。「5枚引き直す」で5枚まとめて山札に戻してシャッフルし引き直し、「このまま開始する」でそのまま開始します（先攻・後攻とも1回だけ）。</li>
         <li><b>手札・場のカードをタップ</b>すると、右の詳細パネルにカード情報と「いまできる操作」ボタンが出ます。</li>
         <li><b>登場</b>：手札のキャラを選び「登場させる」を押すと、登場カードをレストして場に出ます（1ターン1回・5体まで）。</li>
         <li><b>伏せ札（サポート）</b>：忍術を持つキャラは「サポートにセット」で伏せ札にできます。後に「発動」でチャクラを払って忍術を使えます。</li>
@@ -2447,7 +2638,10 @@
       // online net modals
       if (t.dataset && t.dataset.netWait) {
         closeModal();
-        if (S && S.online === 'host') startOppWatchdog((S.remote && S.remote.active) ? 'guest_turn' : 'guest_response');
+        if (S && S.online === 'host') {
+          if (S.remotePrompt && S.remotePrompt.kind === 'mulligan') startOppWatchdog('guest_mulligan');
+          else startOppWatchdog((S.remote && S.remote.active) ? 'guest_turn' : 'guest_response');
+        }
         else if (S && S.online === 'guest') startOppWatchdog('host_turn');
       }
       if (t.dataset && t.dataset.netForfeit) {
@@ -2455,6 +2649,7 @@
         if (S && S.online === 'host' && !S.over) {
           stopOppWatchdog();
           S.over = true; S.phase = 'over'; S.winner = 0; S.disconnect = true;
+          abortMulliganPrompts();
           log('相手が応答しないため不戦勝で終了');
           broadcastNow();
           showResult();
@@ -2483,7 +2678,7 @@
     if (NCNet && matchState === 'searching') { try { NCNet.cancel(); } catch (e) { /* ignore */ } }
     closeMatchOverlay();
     leaveOnline();
-    if (S) { S.over = true; }
+    if (S) { S.over = true; abortMulliganPrompts(); }
     hideCutin();
     $('#game').classList.remove('banner-on');
     $('#game').classList.add('hidden');
@@ -2542,6 +2737,8 @@
       startGame();
     });
     if ($('#matchCancel')) $('#matchCancel').addEventListener('click', () => { SFX.click(); cancelMatchmaking(); });
+    const mqRedraw = $('#mulliganRedraw'); if (mqRedraw) mqRedraw.addEventListener('click', e => { e.stopPropagation(); chooseMulligan(true); });
+    const mqKeep = $('#mulliganKeep'); if (mqKeep) mqKeep.addEventListener('click', e => { e.stopPropagation(); chooseMulligan(false); });
     $('#homeGuideBtn').addEventListener('click', openGuide);
     $('#homeRulesBtn').addEventListener('click', openRules);
 
@@ -2691,6 +2888,7 @@
     getConfig: () => config,
     getMatchState: () => matchState,
     start: startGame,
+    chooseMulligan,
     setConfig: c => Object.assign(config, c),
     attack: (pi, attUid, tgtUid) => declareAttack(pi, findCard(attUid), findCard(tgtUid)),
     render: () => render(),

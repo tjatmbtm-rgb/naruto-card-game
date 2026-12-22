@@ -49,7 +49,10 @@ STATE_JS = r"""() => {
     resultVisible: !document.querySelector('#resultBackdrop').classList.contains('hidden'),
     resultTitle: document.querySelector('#resultTitle').textContent,
     modalVisible: !document.querySelector('#modalBackdrop').classList.contains('hidden'),
-    modalTitle: document.querySelector('#modalTitle').textContent
+    modalTitle: document.querySelector('#modalTitle').textContent,
+    mulligan: s.mulligan ? { decided: s.mulligan.decided.slice(), waiting: s.mulligan.waiting, starting: !!s.mulligan.starting } : null,
+    viewMulligan: (s.view && s.view.mulligan) ? s.view.mulligan : null,
+    mulliganBackdrop: !document.querySelector('#mulliganBackdrop').classList.contains('hidden')
   };
 }"""
 
@@ -74,7 +77,7 @@ def st(page):
 def wait_state(page, pred, desc='', timeout=15000, name=''):
     t0 = time.time()
     last = None
-    while time.time() - t0 < timeout:
+    while (time.time() - t0) * 1000 < timeout:
         try:
             s = st(page)
         except Exception as e:
@@ -184,8 +187,28 @@ def run_all(browser, results, errors):
         p2.screenshot(path=os.path.join(SHOTS, '01_match_found_p2.png'))
         p1.wait_for_selector('#game:not(.hidden)', timeout=8000)
         p2.wait_for_selector('#game:not(.hidden)', timeout=8000)
-        h = wait_state(p1, lambda s: s['online'] == 'host' and s['T'] >= 1 and s['active'] == 0 and not s['busy'], 'host T1 main', name='p1')
+        # ---- opening mulligan（開始時の手札引き直し5枚）: ホスト・ゲストともUI表示 ----
+        hm = wait_state(p1, lambda s: s['online'] == 'host' and s['phase'] == 'mulligan' and s['mulliganBackdrop']
+                       and s['mulligan'] and s['mulligan']['waiting'] == 0, 'host mulligan overlay', name='p1')
+        gm = wait_state(p2, lambda s: s['online'] == 'guest' and s['viewMode'] == 'mulligan' and s['mulliganBackdrop']
+                       and s['viewMulligan'] and s['viewMulligan']['pending'], 'guest mulligan overlay', name='p2')
+        assert len(hm['p0']['hand']) == 5 and len(gm['p0']['hand']) == 5
+        assert [c['uid'] for c in hm['p0']['hand']] == [c['uid'] for c in gm['p1']['hand']], 'host mulligan hand uid mismatch'
+        assert [c['uid'] for c in hm['p1']['hand']] == [c['uid'] for c in gm['p0']['hand']], 'guest mulligan hand uid mismatch'
+        assert all(c['id'] == '_hidden' for c in gm['p1']['hand']), 'host hand leaked during mulligan'
+        assert p1.is_visible('#mulliganRedraw') and p1.is_visible('#mulliganKeep')
+        assert p2.is_visible('#mulliganRedraw') and p2.is_visible('#mulliganKeep')
+        assert p1.locator('#mulliganHand .m-card').count() == 5
+        assert p2.locator('#mulliganHand .m-card').count() == 5
+        assert '5枚引き直す' in p1.inner_text('#mulliganRedraw') and 'このまま開始' in p1.inner_text('#mulliganKeep')
+        p1.screenshot(path=os.path.join(SHOTS, '00_mulligan_host_p1.png'))
+        p2.screenshot(path=os.path.join(SHOTS, '00_mulligan_guest_p2.png'))
+        # 両者キープ → ターン1開始
+        p1.click('#mulliganKeep')
+        p2.click('#mulliganKeep')
+        h = wait_state(p1, lambda s: s['online'] == 'host' and s['T'] >= 1 and s['active'] == 0 and not s['busy'] and s['phase'] == 'main', 'host T1 main', name='p1')
         g = wait_state(p2, lambda s: s['online'] == 'guest' and s['T'] >= 1 and s['viewMode'] == 'wait', 'guest T1 wait', name='p2')
+        assert not h['mulliganBackdrop'] and not g['mulliganBackdrop'], 'mulligan overlay did not close after keep'
         assert h['seed'] == SEED and g['seed'] == SEED
         assert 'シード %d' % SEED in p1.inner_text('#netBadge')
         assert 'シード %d' % SEED in p2.inner_text('#netBadge')
@@ -356,6 +379,10 @@ def run_all(browser, results, errors):
             pg.click('#startBtn')
         q1.wait_for_selector('#game:not(.hidden)', timeout=8000)
         q2.wait_for_selector('#game:not(.hidden)', timeout=8000)
+        wait_state(q1, lambda s: s['phase'] == 'mulligan' and s['mulliganBackdrop'], 'timeout test host mulligan', name='q1')
+        wait_state(q2, lambda s: s['viewMode'] == 'mulligan' and s['mulliganBackdrop'], 'timeout test guest mulligan', name='q2')
+        q1.click('#mulliganKeep')
+        q2.click('#mulliganKeep')
         wait_state(q1, lambda s: s['T'] == 1 and s['active'] == 0 and not s['busy'], 'timeout test host T1', name='q1')
         q1.click('#endTurnBtn')
         wait_state(q2, lambda s: s['T'] == 2 and s['viewMode'] == 'main', 'timeout test guest main (idle)', name='q2')
@@ -381,14 +408,107 @@ def run_all(browser, results, errors):
         c.goto(BASE + '/', wait_until='networkidle')
         c.evaluate("() => window.__NC.setConfig({ speed: 0.15 })")
         c.click('#startBtn')
+        c.wait_for_selector('#mulliganBackdrop:not(.hidden)', timeout=5000)
+        c.click('#mulliganKeep')
         wait_state(c, lambda s: s['T'] == 1 and s['active'] == 0 and not s['busy'], 'cpu T1', name='cpu')
         assert c.evaluate('window.__NC.getState().online') is None
         c.click('#endTurnBtn')
         wait_state(c, lambda s: s['T'] >= 3 and s['active'] == 0 and s['phase'] == 'main' and not s['busy'], 'cpu finished its turn', timeout=25000, name='cpu')
         assert not cerr, cerr
-        print('[OK] CPU mode regression: CPU turn ran and returned to player')
+        print('[OK] CPU mode regression: opening mulligan keep + CPU turn ran and returned to player')
         results.append('CPU regression')
         ctx.close()
+
+        # ============ TEST 5: opening mulligan redraw (host keep / guest redraw, online sync) ============
+        v5, (m1, m2) = open_pair(browser, errors=errors)
+        for pg, dk in ((m1, 'N'), (m2, 'S')):
+            pg.click('.deck-choice[data-deck="%s"]' % dk)
+            pg.click('#modeSeg button[data-mode="online"]')
+            pg.click('#startBtn')
+        m1.wait_for_selector('#game:not(.hidden)', timeout=8000)
+        m2.wait_for_selector('#game:not(.hidden)', timeout=8000)
+        hm5 = wait_state(m1, lambda s: s['online'] == 'host' and s['phase'] == 'mulligan' and s['mulliganBackdrop'], 'redraw host mulligan', name='m1')
+        gm5 = wait_state(m2, lambda s: s['online'] == 'guest' and s['viewMode'] == 'mulligan' and s['viewMulligan'] and s['viewMulligan']['pending'], 'redraw guest mulligan', name='m2')
+        old_host = [c['uid'] for c in hm5['p0']['hand']]
+        old_guest = [c['uid'] for c in hm5['p1']['hand']]
+        assert len(old_host) == 5 and len(old_guest) == 5
+        # ホストはキープ、ゲストは5枚引き直し
+        m1.click('#mulliganKeep')
+        m2.click('#mulliganRedraw')
+        h5 = wait_state(m1, lambda s: s['online'] == 'host' and s['T'] == 1 and s['active'] == 0 and s['phase'] == 'main' and not s['busy'], 'redraw host T1', name='m1')
+        g5 = wait_state(m2, lambda s: s['online'] == 'guest' and s['T'] == 1 and s['viewMode'] == 'wait', 'redraw guest T1 wait', name='m2')
+        assert not h5['mulliganBackdrop'] and not g5['mulliganBackdrop']
+        new_host_hand = [c['uid'] for c in h5['p0']['hand']]
+        new_guest_hand = [c['uid'] for c in h5['p1']['hand']]
+        assert new_host_hand[:5] == old_host and len(new_host_hand) == 6, (old_host, new_host_hand)  # キープ + 先攻1ドロー
+        assert len(new_guest_hand) == 5 and new_guest_hand != old_guest, (old_guest, new_guest_hand)  # 5枚まとめて引き直し
+        assert h5['p0']['deck'] == 24 and h5['p1']['deck'] == 25, (h5['p0']['deck'], h5['p1']['deck'])
+        assert [c['uid'] for c in g5['p0']['hand']] == new_guest_hand and [c['id'] for c in g5['p0']['hand']].count('_hidden') == 0
+        sync_check(h5, g5)
+        print('[OK] opening mulligan redraw sync: guest redrew 5 (uids changed, deck 25), host kept + T1 draw (deck 24); synced')
+
+        # ============ TEST 6: EXサスケ 登場時「次の相手ターン終了までアタック不可」のオンライン選択・同期 ============
+        inj = """() => {
+          const s = window.__NC.getState();
+          if (!s || s.online !== 'host') return null;
+          const p0 = s.players[0], p1 = s.players[1];
+          const take = (p, id) => {
+            const zones = [p.deck, p.hand, p.sup, p.trash, p.field];
+            for (const z of zones) { const i = z.findIndex(c => c.id === id); if (i >= 0) return z.splice(i, 1)[0]; }
+            return null;
+          };
+          const toField = (p, c, rested) => { if (!c) return null; c.zone = 'field'; c.rested = !!rested; c.st = -1; c.noAtk = -1; p.field.push(c); return c; };
+          const toHand = (p, c) => { if (!c) return null; c.zone = 'hand'; p.hand.push(c); return c; };
+          const ex = toHand(p1, take(p1, 'exsasuke'));
+          const karin = toField(p1, take(p1, 'karin'), false);
+          const sakura = toField(p1, take(p1, 'sakura'), false);
+          const choji = toField(p0, take(p0, 'choji'), false);
+          p1.chakra = [true, true, true, true, true];
+          p0.chakra = [true, true, true, true, true];
+          s.T = 2; s.active = 1; s.phase = 'main'; s.busy = false; s.acting = false;
+          s.chain = []; s.response = null; s.targetMode = null; s.resolving = null; s.banner = null; s.arrows = []; s.glow = null;
+          s.remote = { pi: 1, done: null, active: true };
+          s.ui = { main: '相手の番', sub: 'メイン', cls: '' };
+          window.__NC.render();
+          return { exUid: ex && ex.uid, karinUid: karin && karin.uid, sakuraUid: sakura && sakura.uid, chojiUid: choji && choji.uid, leaderUid: p0.leader.uid };
+        }"""
+        inj_ret = m1.evaluate(inj)
+        assert inj_ret and inj_ret.get('exUid') and inj_ret.get('karinUid') and inj_ret.get('sakuraUid') and inj_ret.get('chojiUid'), inj_ret
+        # ゲスト（プレイヤー1）のメイン画面にEX登場の操作が届く
+        gm6 = wait_state(m2, lambda s: s['viewMode'] == 'main' and not s['busy'] and any(c['id'] == 'exsasuke' for c in s['p0']['hand']), 'guest sees EX sasuke in main', name='m2')
+        select_hand_card(m2, inj_ret['exUid'])
+        click_ctx_action(m2, 'EX登場')
+        # 1つ目の対象選択: トラッシュに置く「鷹」のキャラ
+        t1 = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None, 'guest target1', name='m2')
+        assert '鷹' in t1['target']['prompt'], t1['target']
+        m2.click('#contextPanel [data-target="%d"]' % inj_ret['karinUid'])
+        t2 = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and 'キャラ1枚' in s['target']['prompt'], 'guest target2', name='m2')
+        m2.click('#contextPanel [data-target="%d"]' % inj_ret['sakuraUid'])
+        # 2つ目の対象選択（登場時）: 相手（ホスト）のリーダーかキャラ1体
+        t3 = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and 'EXサスケ' in s['target']['prompt'], 'guest exsasuke summon target', timeout=12000, name='m2')
+        cands3 = t3['target']['candidates']
+        assert inj_ret['leaderUid'] in cands3 and inj_ret['chojiUid'] in cands3, cands3
+        m2.screenshot(path=os.path.join(SHOTS, '12_exsasuke_target_prompt_p2.png'))
+        m2.click('#contextPanel [data-target="%d"]' % inj_ret['chojiUid'])
+        # ホスト側: 重吾・香燐がトラッシュ、EXサスケ登場、チョウジがアタック不可（このターン1＋相手の次のターン＝S.T+1）
+        h6 = wait_state(m1, lambda s: s['active'] == 1 and s['phase'] == 'main' and not s['acting']
+                       and any(c['id'] == 'exsasuke' for c in s['p1']['field']), 'host exsasuke summoned', timeout=15000, name='m1')
+        g6 = wait_state(m2, lambda s: s['viewMode'] == 'main' and any(c['id'] == 'exsasuke' for c in s['p0']['field']), 'guest exsasuke summoned', timeout=8000, name='m2')
+        choji_noatk_h = m1.evaluate('(() => { const s = window.__NC.getState(); const c = s.players[0].field.find(x => x.id === "choji"); return c ? { noAtk: c.noAtk, T: s.T } : null; })()')
+        choji_noatk_g = m2.evaluate('(() => { const s = window.__NC.getState(); const c = s.players[1].field.find(x => x.id === "choji"); return c ? { noAtk: c.noAtk, T: s.T } : null; })()')
+        assert choji_noatk_h and choji_noatk_h['noAtk'] == choji_noatk_h['T'] + 1, choji_noatk_h
+        assert choji_noatk_g and choji_noatk_g['noAtk'] == choji_noatk_g['T'] + 1, choji_noatk_g
+        assert [c['id'] for c in h6['p1']['field']] == ['exsasuke'], h6['p1']['field']
+        assert h6['p1']['trash'] == 2, h6['p1']['trash']
+        sync_check(h6, g6)
+        # アタック不可バッジがホスト画面（自フィールド）とゲスト画面（相手フィールド）の両方に出る
+        assert 'アタック不可' in m1.inner_text('#myField'), m1.inner_text('#myField')
+        assert 'アタック不可' in m2.inner_text('#oppField'), m2.inner_text('#oppField')
+        m1.wait_for_timeout(250)
+        m1.screenshot(path=os.path.join(SHOTS, '13_exsasuke_noatk_host_p1.png'))
+        m2.screenshot(path=os.path.join(SHOTS, '13_exsasuke_noatk_guest_p2.png'))
+        print('[OK] online EXサスケ: guest target selection via relay -> choji noAtk=%s (T+1), アタック不可 shown on host & guest, synced' % choji_noatk_h['noAtk'])
+        v5[0].close(); v5[1].close()
 
 
 def main():
