@@ -57,14 +57,23 @@
     turn()    { tone(440, 0.09, 'triangle', 0.05); tone(660, 0.12, 'triangle', 0.05, 0.09); },
     win()     { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, 'triangle', 0.07, i * 0.13)); },
     lose()    { [440, 370, 294, 220].forEach((f, i) => tone(f, 0.28, 'sine', 0.06, i * 0.16)); },
-    win2()    { this.win(); }
-  };
+    win2()    { this.win(); },
+    /* カットイン演出用: 駆け抜けるようなスォッシュ + 高音チャイム */
+    cutin()   { noise(0.34, 0.10, 0, 1500); tone(220, 0.30, 'sawtooth', 0.055, 0, 760); tone(880, 0.16, 'sine', 0.05, 0.10); tone(1320, 0.20, 'triangle', 0.045, 0.17); },
+    ripple()  { noise(0.26, 0.055, 0, 1900); tone(560, 0.22, 'sine', 0.04, 0, 280); },
+    popup()   { tone(740, 0.055, 'triangle', 0.05); tone(1080, 0.07, 'sine', 0.04, 0.045); }
+  };   // 効果音はすべてユーザー操作後（AudioContextのresume後）にのみ鳴る
+
+  function unlock() {
+    try { if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); } catch (e) { /* ignore */ }
+  }
 
   global.NC = global.NC || {};
   global.NC.SFX = new Proxy(SFX, {
     get(t, k) {
       if (k === 'setEnabled') return v => { enabled = !!v; if (enabled) ac(); };
       if (k === 'isEnabled') return () => enabled;
+      if (k === 'unlock') return unlock;
       return t[k] || (() => {});
     }
   });

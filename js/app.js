@@ -15,13 +15,15 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   /* ---------------- config ---------------- */
-  const config = { deck: 'N', order: 'first', mode: 'cpu', cam: 'front', sound: true, speed: 1 };
+  const config = { deck: 'N', order: 'first', mode: 'cpu', cam: 'front', sound: true, speed: 1, cutin: true };
   let pace = { paused: false, fast: false };
   let S = null;          // game state
   let uidSeq = 0;
   let currentActions = [];
   let toastTimer = null;
   let promptSeq = 0;
+  let cutinSeq = 0, cutinTimer = null, lastGuestCutinSeq = 0;
+  let popupPickUid = null, rippleSeq = 0;
   const NCNet = window.NCNet || null;
   const QS = new URLSearchParams(location.search);
   const NET_TIMEOUT_MS = Math.max(1, (+QS.get('timeout') || 75)) * 1000; // 相手の応答待ちタイムアウト（?timeout=秒 でテスト用に短縮可）
@@ -148,7 +150,7 @@
       config: { speed: config.speed },
       players: [p0, p1], active: 0, T: 0, phase: 'main', over: false, winner: null,
       chain: [], resolving: null, response: null, targetMode: null, busy: true,
-      selectedUid: null, banner: null, arrows: [], glow: null, hitUid: null, log: [],
+      selectedUid: null, banner: null, arrows: [], glow: null, hitUid: null, log: [], ripples: [],
       firstPlayer: 0, stats: { summons: 0, attacks: 0, supports: 0 },
       ui: { main: 'あなたの番', sub: 'メイン', cls: '' }, pause: false,
       online: null, seed: null
@@ -176,6 +178,7 @@
     const p1 = newPlayer(1, config.deck === 'N' ? 'S' : 'N', false, humanFirst);
     S = baseState(p0, p1, { firstPlayer: humanFirst ? 0 : 1 });
     pace = { paused: false, fast: false };
+    popupPickUid = null; hideCutin();
     dealHands(p0, p1);
     showGameScreen();
     updateNetBadge();
@@ -195,6 +198,7 @@
     netSession.opponentDeck = msg.opponentDeck;
     const seed = msg.seed >>> 0;
     const hostFirst = (seed % 2) === 0;
+    lastGuestCutinSeq = 0; popupPickUid = null; hideCutin();
     if (msg.role !== 'host') {
       // ゲスト: ホストから最初の state スナップショットが届いたら画面を構築する
       return;
@@ -327,6 +331,7 @@
     SFX.summon();
     S.banner = { badge: '', badgeClass: '', kicker: '登場', title: `${pn(p)}：${cname(card)}`, desc: (reason && reason.text) || 'キャラクターが登場しました', thumbId: card.id, chain: null };
     render();
+    pulseTarget(card.uid, 'blue');
     await wait(650);
     if (!card.neg && !S.over) await onSummon(p, card);
     if (!S.resolving && !S.response) S.banner = null;
@@ -466,7 +471,7 @@
     const sup = card.d.sup;
     return {
       n, kind: 'support', player: pi, card, ctx: ctx || null,
-      title: `${card.d.name}「${sup.n}」`, short: sup.n, desc: supportDesc(card),
+      title: `${pn(S.players[pi])}の${card.d.name}「${sup.n}」`, short: sup.n, desc: supportDesc(card),
       thumbId: card.id, negated: false, stopped: false
     };
   }
@@ -480,16 +485,32 @@
   function showChainBanner() {
     if (!S.chain.length) { S.banner = null; return; }
     const cur = S.resolving ? S.resolving.item : S.chain[S.chain.length - 1];
-    const chainPills = S.chain.slice().reverse().map(it => ({ n: it.n, label: it.short, active: cur === it }));
+    const chainPills = S.chain.slice().reverse().map(it => ({
+      n: it.n, label: it.short, active: cur === it, negated: !!it.negated,
+      done: !!(S.resolving && it.n > cur.n), kind: it.kind
+    }));
     let kicker = '効果を処理中';
     let desc = cur.desc;
     if (S.resolving) kicker = `解決中 ${S.resolving.index} / ${S.resolving.total}`;
-    else if (S.response) {
-      kicker = '応答の番｜サポート';
-      if (cur.kind === 'attack') desc = `${pn(S.players[1 - cur.player])}の${isLeader(cur.target) ? 'リーダー' : cname(cur.target)}へのアタック。サポートで応答できます`;
-      else desc = `相手が「${cur.short}」を発動。無効にするサポートはありますか？`;
-    } else kicker = '自動で進行';
-    S.banner = { badge: cur.n, badgeClass: cur.kind === 'attack' ? 'attack' : '', kicker, title: cur.title, desc, thumbId: cur.thumbId || (cur.card && cur.card.id), chain: chainPills };
+    else if (S.response || (S.remotePrompt && S.remotePrompt.kind === 'response')) {
+      const rp = S.response ? S.response.player : 1;
+      const who = rp === 0 ? 'あなた' : (S.online ? '相手' : 'CPU');
+      kicker = `${who}のカットイン`;
+      if (cur.kind === 'attack') {
+        desc = `${pn(S.players[1 - cur.player])}の${isLeader(cur.target) ? 'リーダー' : cname(cur.target)}へのアタック。` + (rp === 0 ? 'サポートで割り込めます' : '応答待ちです…');
+      } else {
+        desc = `${pn(S.players[cur.player])}が「${cur.short}」を発動。` + (rp === 0 ? '無効にするサポートで割り込めます' : '応答待ちです…');
+      }
+    } else {
+      const last = S.chain[S.chain.length - 1];
+      const who = last.player === 0 ? 'あなた' : (S.online ? '相手' : 'CPU');
+      kicker = last.kind === 'attack' ? `${who}のアタック` : `${who}のカットイン`;
+    }
+    S.banner = {
+      badge: cur.n, badgeClass: cur.kind === 'attack' ? 'attack' : '', kicker, title: cur.title, desc,
+      thumbId: cur.thumbId || (cur.card && cur.card.id), chain: chainPills,
+      kind: cur.kind, cutin: /カットイン|アタック/.test(kicker), responding: (!!S.response || !!(S.remotePrompt && S.remotePrompt.kind === 'response')) && !S.resolving
+    };
   }
 
   async function chainSupport(pi, card, rootItem) {
@@ -502,7 +523,12 @@
     S.phase = 'attack';
     SFX.support(); toast(`${sup.n}！`);
     log(`${pn(p)}：チェーン「${sup.n}」（${card.d.name}／チャクラ${sup.c}）`);
+    // カットイン演出＋盤面の波紋
+    emitCutin(cutinDataForSupport(pi, card));
     showChainBanner(); render();
+    const rippleUid = (rootItem && rootItem.kind === 'attack' && rootItem.target) ? rootItem.target.uid
+      : ((rootItem && rootItem.card && rootItem.card.zone === 'field') ? rootItem.card.uid : p.leader.uid);
+    pulseTarget(rippleUid, pi === 0 ? 'blue' : 'purple');
     await wait(650);
     return item;
   }
@@ -547,7 +573,7 @@
     if (isLeader(target)) {
       const dmg = dmgOf(attacker);
       def.leader.lp = Math.max(0, def.leader.lp - dmg);
-      SFX.hit(); S.hitUid = def.leader.uid; S.glow = { uid: def.leader.uid, color: 'purple' };
+      SFX.hit(); S.hitUid = def.leader.uid; S.glow = { uid: def.leader.uid, color: 'purple' }; pulseTarget(def.leader.uid, 'red');
       log(`→ ${pn(def)}のリーダーに ${dmg} ダメージ（残りLP ${def.leader.lp}）`, 'big');
       toast(`リーダーに ${dmg} ダメージ！`);
       render(); await wait(700);
@@ -556,6 +582,7 @@
       if (target.zone !== 'field') { log('→ 対象はいなくなった'); render(); await wait(250); return; }
       if (powOf(attacker) >= hpOf(target)) {
         log(`→ パワー${powOf(attacker)} が HP${hpOf(target)} 以上！`);
+        pulseTarget(target.uid, 'red');
         koCard(target); render(); await wait(500);
       } else {
         log(`→ パワー${powOf(attacker)} は HP${hpOf(target)} に届かず`);
@@ -572,7 +599,7 @@
     let summoned = false;
     const summonSelf = async () => { await doSummon(pi, card, { label: sup.n, text: 'サポートから登場' }); summoned = true; };
     const fromUid = 'fxThumb';
-    const arrowTo = (target, n) => { S.arrows = [{ fromUid, toUid: target.uid, nFrom: String(item.n), nTo: '' }]; S.glow = { uid: target.uid, color: 'purple' }; };
+    const arrowTo = (target, n) => { S.arrows = [{ fromUid, toUid: target.uid, nFrom: String(item.n), nTo: '' }]; S.glow = { uid: target.uid, color: 'purple' }; pulseTarget(target.uid, 'purple'); };
 
     switch (card.id) {
       case 'shikamaru':
@@ -663,7 +690,9 @@
     S.chain = [item]; S.phase = 'attack';
     SFX.attack();
     log(`${pn(p)}：${cname(attacker)} が ${isLeader(target) ? 'リーダー' : cname(target)} にアタック`);
+    emitCutin(cutinDataForAttack(pi, attacker, target));
     showChainBanner(); render();
+    pulseTarget(target.uid, 'purple');
     await wait(750);
     if (S.over) return;
 
@@ -711,6 +740,7 @@
   function promptResponse(pi, usable, lastItem) {
     if (S.online === 'host' && pi === 1) return remotePromptResponse(pi, usable, lastItem);
     return new Promise(resolve => {
+      hideCutin();
       S.response = {
         player: pi, items: usable.map(c => c.uid), lastItem,
         resolve: card => { S.response = null; render(); resolve(card || null); }
@@ -725,6 +755,7 @@
   /* ---------------- remote prompts (host -> guest) ---------------- */
   function remotePromptResponse(pi, usable, lastItem) {
     return new Promise(resolve => {
+      hideCutin();
       const id = ++promptSeq;
       S.remotePrompt = {
         id, kind: 'response', lastItem, items: usable.map(c => c.uid),
@@ -979,7 +1010,9 @@
     setStatus('解決中', '自動で進みます', 'resolving');
     SFX.support(); toast(`${sup.n}！`);
     log(`${pn(p)}：サポート発動「${sup.n}」（${card.d.name}／チャクラ${sup.c}）`);
+    emitCutin(cutinDataForSupport(pi, card));
     showChainBanner(); render();
+    pulseTarget(p.leader.uid, pi === 0 ? 'blue' : 'purple');
     await wait(650);
     // 相手は「サポートの発動時」でチェーンして無効化できる
     let lastItem = item, responder = 1 - pi;
@@ -1087,10 +1120,12 @@
     };
   }
   function responseViewFor(lastItem, items) {
-    let desc = '';
+    let desc = '', source = '';
     if (lastItem && lastItem.kind === 'attack') {
+      source = `${cname(lastItem.attacker)}の攻撃`;
       desc = `相手の ${cname(lastItem.attacker)} があなたの ${isLeader(lastItem.target) ? 'リーダー' : cname(lastItem.target)} にアタック（${isLeader(lastItem.target) ? 'ダメージ' + dmgOf(lastItem.attacker) : 'パワー' + powOf(lastItem.attacker)}）。サポートで応答できます。`;
     } else if (lastItem) {
+      source = lastItem.card && lastItem.card.d ? lastItem.card.d.name : lastItem.short;
       desc = `相手が「${lastItem.short}」を発動。無効にするサポートはありますか？`;
     }
     const choices = [];
@@ -1098,7 +1133,7 @@
       const c = findCard(uid); if (!c || !c.d.sup) continue;
       choices.push({ uid, label: `発動：${c.d.sup.n}（${c.d.name}）`, small: `チャクラ${c.d.sup.c}・${TIMING_LABEL[c.d.sup.t]}／${supportDesc(c)}` });
     }
-    return { title: '応答の番｜サポート', desc, choices };
+    return { title: '応答の番｜サポート', desc, source, choices };
   }
   function buildResultView(viewer) {
     const win = S.winner === viewer;
@@ -1125,7 +1160,8 @@
       mode: 'wait', busy: true,
       ui: { main: flipWords(S.ui.main), sub: flipWords(S.ui.sub), cls: S.ui.cls || '' },
       banner: flipBanner(S.banner),
-      arrows: S.arrows, glow: S.glow, hitUid: S.hitUid
+      arrows: S.arrows, glow: S.glow, hitUid: S.hitUid,
+      cutin: flipCutin(S.lastCutin)
     };
     if (S.toastState) v.toast = S.toastState;
     if (S.over) {
@@ -1191,6 +1227,7 @@
     const snap = msg.snap, v = msg.view;
     if (!snap || !v) return;
     const prevSel = S ? S.selectedUid : null;
+    const prevSig = S ? { arrows: JSON.stringify(S.arrows || []), hit: S.hitUid } : null;
     const mkP = (ps, idx) => {
       const buildC = c => {
         const def = c.id != null && CARDS[c.id] ? CARDS[c.id] : HIDDEN_DEF;
@@ -1224,7 +1261,7 @@
       banner: v.banner || null,
       arrows: v.arrows || [], glow: v.glow || null, hitUid: v.hitUid || null,
       ui: v.ui || { main: myActive === 0 ? 'あなたの番' : '相手の番', sub: 'メイン', cls: '' },
-      log: [], view: v, resultShown: S ? !!S.resultShown : false
+      log: [], view: v, resultShown: S ? !!S.resultShown : false, ripples: []
     };
     if (v.mode === 'target' && v.target) {
       const labels = {};
@@ -1250,6 +1287,17 @@
       };
     }
     S = newS;
+    // ゲスト側のカットイン演出・波紋（ホストから届いたイベントを再生）
+    if (v.cutin && v.cutin.seq > lastGuestCutinSeq) {
+      lastGuestCutinSeq = v.cutin.seq;
+      if (v.mode === 'response') hideCutin(); else displayCutin(v.cutin);
+    }
+    if (v.mode === 'response') hideCutin();
+    if (prevSig) {
+      const newSig = JSON.stringify(S.arrows || []);
+      if (newSig !== prevSig.arrows && S.arrows && S.arrows[0]) pulseTarget(S.arrows[0].toUid, 'purple');
+      if (S.hitUid && S.hitUid !== prevSig.hit) pulseTarget(S.hitUid, 'red');
+    }
     if (v.mode === 'over') closeModal();
     if (v.toast && v.toast.seq > lastGuestToastSeq) { lastGuestToastSeq = v.toast.seq; toast(v.toast.text); }
     if ($('#home') && !$('#home').classList.contains('hidden')) showGameScreen();
@@ -1610,6 +1658,305 @@
   }
 
   /* ============================================================
+     CUT-IN / RIPPLE / POPUP / GUIDE (演出・補助UI)
+     ============================================================ */
+  function cutinDataForSupport(pi, card) {
+    const sup = card.d.sup || {};
+    return {
+      cardId: card.id, technique: sup.n || cname(card), sub: card.d.name,
+      chakra: sup.c || 0, dmg: 0, side: pi === 0 ? 'my' : 'opp', kind: 'support'
+    };
+  }
+  function cutinDataForAttack(pi, attacker, target) {
+    return {
+      cardId: attacker.id, technique: `${cname(attacker)}の攻撃`,
+      sub: isLeader(target) ? `${pn(S.players[1 - pi])}のリーダーへ` : `${cname(target)}へ`,
+      chakra: 0, dmg: dmgOf(attacker), side: pi === 0 ? 'my' : 'opp', kind: 'attack'
+    };
+  }
+  function flipCutin(d) {
+    if (!d) return null;
+    return Object.assign({}, d, {
+      side: d.side === 'my' ? 'opp' : 'my',
+      technique: flipWords(d.technique || ''), sub: flipWords(d.sub || '')
+    });
+  }
+  function emitCutin(data) {
+    if (!S || S.over || !data) return;
+    const d = Object.assign({}, data, { seq: ++cutinSeq });
+    S.lastCutin = d;
+    displayCutin(d);
+  }
+  function displayCutin(d) {
+    const layer = $('#cutinLayer'); if (!layer || !d) return;
+    if (config.cutin === false) return;
+    if (S && S.over) return;
+    const card = CARDS[d.cardId];
+    const img = $('#cutinImg');
+    if (img) { img.src = IMG + (card ? card.img : SUPPORT_IMG.cardBack); img.alt = d.sub || ''; }
+    const who = d.side === 'my' ? 'あなた' : ((S && S.online) ? '相手' : 'CPU');
+    const kicker = d.kind === 'attack' ? `${who}のアタック` : `${who}のカットイン`;
+    $('#cutinKicker').innerHTML = `<span class="cutin-bars">||</span>${esc(kicker)}`;
+    $('#cutinName').textContent = d.technique || '';
+    $('#cutinSub').textContent = d.sub || '';
+    const chEl = $('#cutinChakra');
+    if (d.chakra > 0) {
+      chEl.className = 'cutin-chakra cost';
+      chEl.innerHTML = `<span class="cc-label">チャクラ</span><span class="cc-diamonds">${'<i></i>'.repeat(Math.max(1, Math.min(5, d.chakra)))}</span><b>-${d.chakra}</b>`;
+    } else if (d.dmg > 0) {
+      chEl.className = 'cutin-chakra dmg';
+      chEl.innerHTML = `<span class="cc-label">DAMAGE</span><b>${d.dmg}</b>`;
+    } else { chEl.className = 'cutin-chakra'; chEl.innerHTML = ''; }
+    layer.dataset.side = d.side === 'my' ? 'my' : 'opp';
+    layer.dataset.kind = d.kind || 'support';
+    const fast = !!(pace.fast || (S && S.config && S.config.speed && S.config.speed < 0.6));
+    layer.classList.toggle('fast', fast);
+    layer.classList.remove('hidden');
+    layer.classList.remove('show');
+    void layer.offsetWidth; // アニメーションを最初から再生
+    layer.classList.add('show');
+    layer.setAttribute('aria-hidden', 'false');
+    SFX.cutin();
+    if (cutinTimer) clearTimeout(cutinTimer);
+    cutinTimer = setTimeout(hideCutin, fast ? 640 : 1220);
+  }
+  function hideCutin() {
+    if (cutinTimer) { clearTimeout(cutinTimer); cutinTimer = null; }
+    const layer = $('#cutinLayer'); if (!layer) return;
+    layer.classList.remove('show');
+    layer.setAttribute('aria-hidden', 'true');
+    setTimeout(() => {
+      if (layer && !layer.classList.contains('show')) layer.classList.add('hidden');
+    }, 230);
+  }
+
+  /* 盤面上の波紋・軌跡エフェクト */
+  function pulseTarget(uid, color) {
+    if (!S || !uid) return;
+    if (!S.ripples) S.ripples = [];
+    const id = ++rippleSeq;
+    S.ripples.push({ id, uid, color: color || 'blue' });
+    if (S.ripples.length > 8) S.ripples.shift();
+    const st = S;
+    requestAnimationFrame(renderRipples);
+    setTimeout(() => {
+      if (st && st.ripples) { st.ripples = st.ripples.filter(r => r.id !== id); if (S === st) requestAnimationFrame(renderRipples); }
+    }, 1500);
+  }
+  function renderRipples() {
+    const layer = $('#rippleLayer'), stage = $('#boardStage');
+    if (!layer || !stage) return;
+    if (!S || !S.ripples || !S.ripples.length) { layer.innerHTML = ''; return; }
+    const sr = stage.getBoundingClientRect();
+    let html = '';
+    for (const r of S.ripples) {
+      const el = document.querySelector(`[data-uid="${r.uid}"]`);
+      if (!el) continue;
+      const er = el.getBoundingClientRect();
+      if (!er.width) continue;
+      const x = er.left + er.width / 2 - sr.left;
+      const y = er.top + er.height / 2 - sr.top;
+      const size = Math.round(Math.max(118, Math.max(er.width, er.height) * 2.35));
+      html += `<div class="ripple ${r.color || 'blue'}" style="left:${Math.round(x)}px;top:${Math.round(y)}px;width:${size}px;height:${size}px"><i></i><i></i><i></i><b></b></div>`;
+    }
+    layer.innerHTML = html;
+  }
+
+  /* 盤面上の発動ポップアップ（応答 / 伏せ札発動） */
+  function responsePopupContext() {
+    if (!S || S.over) return null;
+    if (S.response && S.response.player === 0) {
+      const items = (S.response.items || []).slice();
+      if (!items.length) return null;
+      const uid = items.includes(S.selectedUid) ? S.selectedUid : (items.includes(popupPickUid) ? popupPickUid : items[0]);
+      popupPickUid = uid;
+      const c = findCard(uid); if (!c) return null;
+      let label = c.d.sup ? c.d.sup.n : cname(c);
+      let desc = supportDesc(c);
+      let cost = c.d.sup ? c.d.sup.c : 0;
+      if (S.response.viewData) {
+        const ch = (S.response.viewData.choices || []).find(x => x.uid === uid);
+        if (ch) {
+          const m = String(ch.label || '').match(/発動：(.+?)（/);
+          if (m) label = m[1];
+          const sm = String(ch.small || '');
+          const cut = sm.match(/／(.+)$/);
+          if (cut) desc = cut[1];
+          const cm = sm.match(/^チャクラ(\d+)/); if (cm) cost = +cm[1];
+        }
+      }
+      return { mode: 'response', uid, card: c, name: label, desc, cost: cost || 1, items, index: items.indexOf(uid) };
+    }
+    if (S.active === 0 && S.phase === 'main' && !S.busy && S.selectedUid) {
+      const c = findCard(S.selectedUid);
+      if (c && c.owner === 0 && c.zone === 'sup' && c.d.sup && canActivateSupport(0, c, null)) {
+        return { mode: 'main', uid: c.uid, card: c, name: c.d.sup.n, desc: supportDesc(c), cost: c.d.sup.c, items: [c.uid], index: 0 };
+      }
+    }
+    return null;
+  }
+  function renderBoardPopup() {
+    const el = $('#boardPopup'); if (!el) return;
+    const ctx = responsePopupContext();
+    if (!ctx) { el.classList.add('hidden'); el.dataset.popCard = ''; popupPickUid = null; return; }
+    const wasHidden = el.classList.contains('hidden');
+    el.classList.remove('hidden');
+    el.dataset.popCard = String(ctx.uid);
+    el.dataset.mode = ctx.mode;
+    $('#bpThumb').src = cardImg(ctx.card);
+    $('#bpName').textContent = ctx.name;
+    $('#bpDesc').textContent = ctx.desc || '';
+    const btnA = $('#bpActivate');
+    btnA.innerHTML = `<span>⚡ 発動</span><i>♦${ctx.cost}</i>`;
+    btnA.dataset.popUid = String(ctx.uid);
+    $('#bpPass').classList.toggle('hidden', ctx.mode !== 'response');
+    $('#bpInspect').dataset.popUid = String(ctx.uid);
+    const pager = $('#bpPager');
+    if (ctx.items.length > 1) {
+      pager.classList.remove('hidden');
+      pager.innerHTML = ctx.items.map((u, i) => `<button type="button" class="bp-dot ${i === ctx.index ? 'on' : ''}" data-pop-pick="${u}" aria-label="${i + 1}枚目"></button>`).join('') + `<span class="bp-count">${ctx.index + 1}/${ctx.items.length}</span>`;
+    } else { pager.classList.add('hidden'); pager.innerHTML = ''; }
+    if (wasHidden) { requestAnimationFrame(positionBoardPopup); SFX.popup(); }
+    else requestAnimationFrame(positionBoardPopup);
+  }
+  function positionBoardPopup() {
+    const el = $('#boardPopup'), stage = $('#boardStage');
+    if (!el || !stage || el.classList.contains('hidden')) return;
+    const uid = el.dataset.popCard;
+    const anchor = document.querySelector(`.supcard[data-uid="${uid}"]`) || document.querySelector(`[data-uid="${uid}"]`);
+    const sr = stage.getBoundingClientRect();
+    const er = anchor ? anchor.getBoundingClientRect() : null;
+    const pw = el.offsetWidth || 280, ph = el.offsetHeight || 96;
+    let left, top, below = false;
+    if (er && er.width > 0) {
+      left = er.left + er.width / 2 - sr.left - pw / 2;
+      top = er.top - sr.top - ph - 14;
+      if (top < 6) { top = er.bottom - sr.top + 14; below = true; }
+    } else { left = sr.width / 2 - pw / 2; top = sr.height * 0.42; }
+    left = Math.max(8, Math.min(Math.max(8, sr.width - pw - 8), left));
+    const viewLeft = left + sr.left;
+    if (viewLeft < 8) left += 8 - viewLeft;
+    if (viewLeft + pw > window.innerWidth - 8) left -= (viewLeft + pw - (window.innerWidth - 8));
+    top = Math.max(4, Math.min(Math.max(4, sr.height - ph - 4), top));
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+    el.classList.toggle('below', below);
+    if (er && er.width > 0) {
+      const ax = er.left + er.width / 2 - sr.left;
+      const arrowX = Math.max(20, Math.min(pw - 20, ax - left));
+      el.style.setProperty('--arrow-x', Math.round(arrowX) + 'px');
+    } else { el.style.setProperty('--arrow-x', '50%'); }
+  }
+  function popupActivate(uid) {
+    if (!S) return;
+    const c = findCard(uid); if (!c) return;
+    if (S.response && S.response.player === 0 && S.response.items.includes(uid)) {
+      SFX.click();
+      S.response.resolve(c);
+      return;
+    }
+    if (S.active === 0 && S.phase === 'main' && !S.busy && !S.over) {
+      const act = getActionsFor(0, c).find(a => /発動/.test(a.label));
+      if (act) { SFX.click(); act.run(); }
+    }
+  }
+
+  /* 右下「わりこめるよ」ガイドパネル */
+  function getResponseSourceText() {
+    if (!S || !S.response) return '';
+    if (S.response.viewData) return S.response.viewData.source || '相手の効果';
+    const li = S.response.lastItem; if (!li) return '';
+    if (li.kind === 'attack') return `${cname(li.attacker)}の攻撃`;
+    return li.card && li.card.d ? li.card.d.name : (li.short || li.title || '効果');
+  }
+  function renderIntercept() {
+    const el = $('#interceptPanel'); if (!el) return;
+    const rs = $('.right-side');
+    const show = !!(S && !S.over && S.response && S.response.player === 0);
+    el.classList.toggle('hidden', !show);
+    if (rs) rs.classList.toggle('has-intercept', show);
+    if (!show) { el.innerHTML = ''; return; }
+    const me = S.players[0];
+    let count = (S.response.items || []).length;
+    if (S.response.viewData) count = (S.response.viewData.choices || []).length;
+    const src = getResponseSourceText();
+    el.innerHTML = `
+      <div class="ip-head"><span class="ip-pulse"></span>わりこめるよ</div>
+      <div class="ip-row"><span class="ip-ico">⚡</span><span class="ip-label">わざを使った人</span><b class="ip-val">${esc(src)}</b></div>
+      <div class="ip-row"><span class="ip-ico">⚡</span><span class="ip-label">ふせた わざ</span><b class="ip-val accent">${count}枚使える</b></div>
+      <div class="ip-row"><span class="ip-ico">›</span><span class="ip-label">見送る</span><b class="ip-val accent">できる</b></div>
+      <div class="ip-row"><span class="ip-ico">◈</span><span class="ip-label">きみのチャクラ</span><b class="ip-val">あと${chakraAvail(me)}枚</b></div>`;
+  }
+
+  /* 左下「課題とヒント」 */
+  function computeHint() {
+    if (!S) return { text: '', detail: '' };
+    const me = S.players[0], opp = S.players[1];
+    const myLp = Math.max(0, me.leader.lp), oppLp = Math.max(0, opp.leader.lp);
+    if (S.over) return { text: S.winner === 0 ? '勝利！ お見事！' : '敗北… もう一度挑戦しよう。', detail: '' };
+    if (S.response && S.response.player === 0) {
+      const li = S.response.lastItem;
+      if (S.response.viewData) {
+        const desc = S.response.viewData.desc || '応答のチャンス。';
+        return { text: `残りLIFEは${myLp}。${desc}`, detail: 'サポートで割り込むか、見送るかを選ぼう。' };
+      }
+      if (li && li.kind === 'attack') {
+        const dmg = dmgOf(li.attacker);
+        const lethal = myLp - dmg <= 0;
+        return {
+          text: `残りLIFEは${myLp}。${cname(li.attacker)}の攻撃${lethal ? 'を止めよう' : `（${dmg}ダメージ）に割り込める`}。`,
+          detail: lethal ? 'このまま通すと負け。持っているサポートで止めよう。' : '必要ならサポートで応答。温存して見送るのも手。'
+        };
+      }
+      return { text: `残りLIFEは${myLp}。相手の「${li ? li.short : ''}」に割り込めるよ。`, detail: '無効にしたいならサポートを発動しよう。' };
+    }
+    if (S.resolving) {
+      const sh = S.resolving.item && S.resolving.item.short ? S.resolving.item.short : '効果';
+      return { text: `「${sh}」を解決中…`, detail: '自動で進みます。' };
+    }
+    if (S.phase === 'main' && S.active === 0 && !S.busy) {
+      const atkReady = [...me.field.filter(c => canAttack(c)), ...(canAttack(me.leader) ? [me.leader] : [])];
+      const maxDmg = atkReady.reduce((a, c) => a + dmgOf(c), 0);
+      if (atkReady.length && maxDmg >= oppLp) return { text: `相手の残りLIFEは${oppLp}。攻め切れる！`, detail: 'アタックで相手リーダーのLIFEを0にしよう。' };
+      if (me.turnNo < 2) return { text: me.field.length ? 'アタックは2ターン目から。伏せ札を置いて備えよう。' : 'まずはキャラを登場させよう。', detail: '登場は1ターン1回。手札のキャラを選ぼう。' };
+      if (atkReady.length) return { text: `相手の残りLIFEは${oppLp}。アタックで削ろう。`, detail: `攻撃できるのは${atkReady.length}体。` };
+      if (!me.usedSummon && me.field.length < 5) return { text: 'キャラを出して攻撃の準備をしよう。', detail: '手札のキャラを選んで「登場させる」。' };
+      return { text: '手札とチャクラを確認。ターンを終えてもいい。', detail: '' };
+    }
+    if (S.active === 1) return { text: '相手のターン。伏せ札があればアタック時に割り込める。', detail: '「わりこめるよ」が出たらサポートを発動できる。' };
+    return { text: '', detail: '' };
+  }
+  function renderHint() {
+    const card = $('#hintCard'), txt = $('#hintText'); if (!card || !txt) return;
+    const gameEl = $('#game');
+    const visible = !!(S && gameEl && !gameEl.classList.contains('hidden') && !S.over);
+    card.classList.toggle('hidden', !visible);
+    if (!visible) return;
+    const h = computeHint();
+    txt.textContent = h.text;
+  }
+  function hintHTML() {
+    if (!S) return '';
+    const h = computeHint();
+    const me = S.players[0], opp = S.players[1];
+    const usable = S.response && S.response.player === 0 ? ((S.response.viewData ? (S.response.viewData.choices || []).length : (S.response.items || []).length)) : 0;
+    return `<div class="hint-modal-now"><b>いまの目標</b><p>${esc(h.text)}</p>${h.detail ? `<p class="sub">${esc(h.detail)}</p>` : ''}</div>
+      <div class="hint-grid">
+        <div><small>あなたのLIFE</small><b>${Math.max(0, me.leader.lp)}</b></div>
+        <div><small>相手のLIFE</small><b>${Math.max(0, opp.leader.lp)}</b></div>
+        <div><small>チャクラ</small><b>${chakraAvail(me)}/5</b></div>
+        <div><small>応答できる伏せ札</small><b>${usable}枚</b></div>
+      </div>
+      <h3>💡 ヒント</h3>
+      <ul>
+        <li>相手のアタックや忍術には、伏せ札のサポートで割り込める（カットイン）。解決は最後に発動したものから逆順。</li>
+        <li>チャクラは使うと戻らない。第2ターン以降はリーダーをレストして全回復できる。</li>
+        <li>EXキャラは条件を満たすキャラをトラッシュに置くと登場できる。</li>
+        <li>「↺ やり直し」で同じ設定のまま最初からやり直せる。</li>
+      </ul>`;
+  }
+
+  /* ============================================================
      RENDERING
      ============================================================ */
   function whereLabel(c) {
@@ -1633,7 +1980,10 @@
     renderBanner();
     renderDetail();
     renderContext();
-    requestAnimationFrame(renderArrows);
+    renderIntercept();
+    renderHint();
+    renderBoardPopup();
+    requestAnimationFrame(() => { renderArrows(); renderRipples(); positionBoardPopup(); });
     if (S.online === 'host') scheduleBroadcast();
   }
 
@@ -1798,18 +2148,32 @@
 
   function renderBanner() {
     const el = $('#banner');
-    if (!S.banner || S.over) { el.classList.add('hidden'); return; }
+    const gameEl = $('#game');
+    if (!S.banner || S.over) {
+      el.classList.add('hidden');
+      if (gameEl) gameEl.classList.remove('banner-on');
+      return;
+    }
     el.classList.remove('hidden');
+    if (gameEl) gameEl.classList.add('banner-on');
     const b = S.banner;
+    const isCut = !!b.cutin || /カットイン|アタック/.test(b.kicker || '');
+    const isRes = /解決中/.test(b.kicker || '');
+    el.classList.toggle('cutin', isCut);
+    el.classList.toggle('resolving', isRes);
+    el.classList.toggle('responding', !!(b.responding || (S.response && !S.resolving)));
     $('#fxBadge').textContent = b.badge === '' || b.badge == null ? '●' : b.badge;
     $('#fxBadge').parentElement.className = 'fx-badge ' + (b.badgeClass || '');
     $('#fxThumb').src = IMG + CARDS[b.thumbId].img;
-    $('#fxKicker').textContent = b.kicker || '';
+    const kr = $('#fxKicker');
+    if (isCut && b.kicker && !/^\|\|/.test(b.kicker)) kr.innerHTML = `<span class="bars">||</span>${esc(b.kicker)}`;
+    else kr.textContent = b.kicker || '';
     $('#fxTitle').textContent = b.title || '';
     $('#fxDesc').textContent = b.desc || '';
     const ch = $('#fxChain');
     if (b.chain && b.chain.length) {
-      ch.innerHTML = `<span class="lbl">解決順 →</span>` + b.chain.map((p, i) => `${i ? '<span class="gt">＞</span>' : ''}<span class="pill ${p.active ? 'active' : ''}">${p.n} ${esc(p.label)}</span>`).join('');
+      ch.innerHTML = `<span class="lbl">解決順 →</span>` + b.chain.map((p, i) =>
+        `${i ? '<span class="gt">›</span>' : ''}<span class="pill ${p.active ? 'active' : ''} ${p.done ? 'done' : ''} ${p.negated ? 'negated' : ''} ${p.kind === 'attack' ? 'atk' : ''}"><b class="num">${p.n}</b><span>${esc(p.label)}</span>${p.negated ? '<em>×</em>' : ''}</span>`).join('');
       ch.style.display = 'flex';
     } else { ch.innerHTML = ''; ch.style.display = 'none'; }
     $('#fxPause').classList.toggle('on', pace.paused);
@@ -1971,7 +2335,11 @@
     const sr = stage.getBoundingClientRect();
     svg.setAttribute('viewBox', `0 0 ${sr.width} ${sr.height}`);
     svg.style.width = sr.width + 'px'; svg.style.height = sr.height + 'px';
-    let html = `<defs><marker id="arrHead" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b6fe8"/></marker></defs>`;
+    let html = `<defs>
+      <linearGradient id="arrGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5aa8ff"/><stop offset=".55" stop-color="#3b6fe8"/><stop offset="1" stop-color="#8b4dff"/></linearGradient>
+      <marker id="arrHead" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3b6fe8"/></marker>
+      <filter id="arrGlow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    </defs>`;
     for (const a of S.arrows) {
       const fromEl = a.fromUid === 'fxThumb' ? document.getElementById('fxThumb') : document.querySelector(`[data-uid="${a.fromUid}"]`);
       const toEl = document.querySelector(`[data-uid="${a.toUid}"]`);
@@ -1980,9 +2348,12 @@
       const x1 = fr.left + fr.width / 2 - sr.left, y1 = fr.top + fr.height / 2 - sr.top;
       const x2 = tr.left + tr.width / 2 - sr.left, y2 = tr.top + tr.height / 2 - sr.top;
       const mx = (x1 + x2) / 2 + (x2 > x1 ? 20 : -20), my = (y1 + y2) / 2 - Math.min(80, Math.abs(x2 - x1) * 0.3 + 34);
-      html += `<path d="M${x1},${y1} Q${mx},${my} ${x2},${y2}" fill="none" stroke="#2f6be4" stroke-width="4.5" stroke-linecap="round" opacity=".92" marker-end="url(#arrHead)"/>`;
-      if (a.nFrom) html += `<circle cx="${x1}" cy="${y1}" r="13" fill="#2f6be4" stroke="#fff" stroke-width="2.5"/><text x="${x1}" y="${y1 + 5}" text-anchor="middle" font-size="14" font-weight="900" fill="#fff" font-family="Oswald,sans-serif">${a.nFrom}</text>`;
-      if (a.nTo) html += `<circle cx="${x2}" cy="${y2}" r="13" fill="#2f6be4" stroke="#fff" stroke-width="2.5"/><text x="${x2}" y="${y2 + 5}" text-anchor="middle" font-size="14" font-weight="900" fill="#fff" font-family="Oswald,sans-serif">${a.nTo}</text>`;
+      const d = `M${x1},${y1} Q${mx},${my} ${x2},${y2}`;
+      html += `<path d="${d}" fill="none" stroke="url(#arrGrad)" stroke-width="11" stroke-linecap="round" opacity=".18"/>`;
+      html += `<path d="${d}" fill="none" stroke="url(#arrGrad)" stroke-width="4.5" stroke-linecap="round" opacity=".95" marker-end="url(#arrHead)" filter="url(#arrGlow)" class="nc-arrow-flow"/>`;
+      html += `<circle r="5" fill="#eaf6ff" opacity=".9"><animateMotion dur="0.85s" repeatCount="indefinite" path="${d}"/></circle>`;
+      if (a.nFrom) html += `<circle cx="${x1}" cy="${y1}" r="14" fill="#2f6be4" stroke="#fff" stroke-width="2.8"/><text x="${x1}" y="${y1 + 5}" text-anchor="middle" font-size="15" font-weight="900" fill="#fff" font-family="Oswald,sans-serif">${a.nFrom}</text>`;
+      if (a.nTo) html += `<circle cx="${x2}" cy="${y2}" r="14" fill="#2f6be4" stroke="#fff" stroke-width="2.8"/><circle cx="${x2}" cy="${y2}" r="14" fill="none" stroke="#2f6be4" stroke-width="2"><animate attributeName="r" values="14;22" dur="1.1s" repeatCount="indefinite"/><animate attributeName="opacity" values=".7;0" dur="1.1s" repeatCount="indefinite"/></circle><text x="${x2}" y="${y2 + 5}" text-anchor="middle" font-size="15" font-weight="900" fill="#fff" font-family="Oswald,sans-serif">${a.nTo}</text>`;
     }
     svg.innerHTML = html;
   }
@@ -2002,7 +2373,14 @@
       <div class="note-box">公式の総合ルールは未発表です。カード22種の効果はNARUTO速報のデモデッキ記事、ターンの流れ・バトルの決着・サポート枠は海外体験会の情報をもとにした仮ルールです。<br>非公式のファン体験ゲームです。公式公開のSAMPLE画像を使用しています。</div>`;
   }
   function guideHTML() {
-    return `<h3>🎮 基本の操作</h3>
+    return `<h3>✨ 演出とガイド（新機能）</h3>
+      <ul>
+        <li><b>カットイン演出</b>：忍術・サポート発動・割り込みのときに、キャラの切り抜き風フラッシュと斜め帯（技名・チャクラ -N）・盤面の波紋が出ます。右下の「スキップ ⏭」ですぐ送り、⏩早送り、設定でOFFも可能。</li>
+        <li><b>発動ポップアップ</b>：応答の番や伏せ札発動時に、カードのそばに「⚡ 発動 ♦N／見送る／🔍」のボタンが出ます（右パネルのボタンと同じ動き）。</li>
+        <li><b>わりこめるよ</b>：右下のガイドに「わざを使った人」「ふせた わざ（何枚使える）」「見送る」「きみのチャクラ」を表示。</li>
+        <li><b>課題とヒント</b>：左下のメッセージと「⚑ 課題とヒント」ボタンで、いまの目標とヒントを確認できます。</li>
+      </ul>
+      <h3>🎮 基本の操作</h3>
       <ol>
         <li><b>手札・場のカードをタップ</b>すると、右の詳細パネルにカード情報と「いまできる操作」ボタンが出ます。</li>
         <li><b>登場</b>：手札のキャラを選び「登場させる」を押すと、登場カードをレストして場に出ます（1ターン1回・5体まで）。</li>
@@ -2024,8 +2402,10 @@
       <div class="note-box">非公式のファン体験ゲームです。公式公開のSAMPLE画像を使用しています。</div>`;
   }
   function settingsHTML() {
-    return `<div class="setting-row"><div><b>🔊 音量</b><div style="font-size:11.5px">操作音・効果音（Web Audio）</div></div>
+    return `<div class="setting-row"><div><b>🔊 音量（SE）</b><div style="font-size:11.5px">操作音・効果音（Web Audio・ユーザー操作後に再生）</div></div>
         <div class="seg" id="setSoundSeg"><button data-sound="on" class="${config.sound ? 'selected' : ''}">ON</button><button data-sound="off" class="${!config.sound ? 'selected' : ''}">OFF</button></div></div>
+      <div class="setting-row"><div><b>✨ カットイン演出</b><div style="font-size:11.5px">忍術・割り込み時のフラッシュ／斜め帯・波紋</div></div>
+        <div class="seg" id="setCutinSeg"><button data-cutin="on" class="${config.cutin !== false ? 'selected' : ''}">ON</button><button data-cutin="off" class="${config.cutin === false ? 'selected' : ''}">OFF</button></div></div>
       <div class="setting-row"><div><b>⏩ 演出速度</b><div style="font-size:11.5px">CPUや効果処理の進み方</div></div>
         <div class="seg" id="setSpeedSeg"><button data-speed="1" class="${config.speed === 1 ? 'selected' : ''}">ふつう</button><button data-speed="0.55" class="${config.speed !== 1 ? 'selected' : ''}">はやい</button></div></div>
       <div class="setting-row"><div><b>📷 カメラ角度</b><div style="font-size:11.5px">盤面の見え方</div></div>
@@ -2048,6 +2428,11 @@
     body.addEventListener('click', e => {
       const t = e.target.closest('button'); if (!t) return;
       if (t.dataset.sound) { setSound(t.dataset.sound === 'on'); openModal('設定', settingsHTML()); }
+      if (t.dataset.cutin) {
+        config.cutin = t.dataset.cutin === 'on';
+        if (!config.cutin) hideCutin();
+        openModal('設定', settingsHTML());
+      }
       if (t.dataset.speed) { config.speed = parseFloat(t.dataset.speed); if (S) S.config.speed = config.speed; openModal('設定', settingsHTML()); }
       if (t.dataset.cam) { setCam(t.dataset.cam); openModal('設定', settingsHTML()); }
       if (t.id === 'setRestart' || t.id === 'mnuRestart') {
@@ -2083,6 +2468,7 @@
   function setSound(on) {
     config.sound = on; SFX.setEnabled(on);
     $('#soundIcon').textContent = on ? '🔊' : '🔇';
+    const bs = $('#btnSound'); if (bs) bs.setAttribute('aria-pressed', on ? 'true' : 'false');
     if (on) SFX.click();
   }
   function setCam(mode) {
@@ -2098,6 +2484,8 @@
     closeMatchOverlay();
     leaveOnline();
     if (S) { S.over = true; }
+    hideCutin();
+    $('#game').classList.remove('banner-on');
     $('#game').classList.add('hidden');
     $('#home').classList.remove('hidden');
     $('#resultBackdrop').classList.add('hidden');
@@ -2168,6 +2556,10 @@
     $('#btnSound').addEventListener('click', () => setSound(!config.sound));
     $('#btnSettings').addEventListener('click', openSettings);
     $('#guideBtn').addEventListener('click', openGuide);
+    const hintBtn = $('#hintBtn'); if (hintBtn) hintBtn.addEventListener('click', () => { SFX.click(); openModal('課題とヒント', hintHTML()); });
+    const cutinSkip = $('#cutinSkip'); if (cutinSkip) cutinSkip.addEventListener('click', e => { e.stopPropagation(); hideCutin(); SFX.click(); });
+    // Web Audio はユーザー操作後に解錠（デフォルトミュートではないが無操作では鳴らない）
+    document.addEventListener('pointerdown', () => { if (SFX.unlock) SFX.unlock(); }, { once: true, passive: true });
     $('#retryBtn').addEventListener('click', () => {
       if (S && S.online) { if (!S.over && !confirm('対戦をやめてタイトルへ戻りますか？')) return; showHome(); return; }
       if (S && !S.over && S.T > 0 && !confirm('同じ設定で最初からやり直しますか？')) return;
@@ -2220,6 +2612,23 @@
 
     // global card/action click
     document.addEventListener('click', e => {
+      // 盤面上の発動ポップアップ（応答 / 伏せ札発動）
+      const popPick = e.target.closest('[data-pop-pick]');
+      if (popPick && S && S.response) {
+        const uid = +popPick.dataset.popPick;
+        if (S.response.items.includes(uid)) { popupPickUid = uid; SFX.select(); S.selectedUid = uid; render(); }
+        return;
+      }
+      const popAct = e.target.closest('#bpActivate');
+      if (popAct && S) { popupActivate(+popAct.dataset.popUid); return; }
+      const popPass = e.target.closest('#bpPass');
+      if (popPass && S && S.response) { SFX.click(); S.response.resolve(null); return; }
+      const popInspect = e.target.closest('#bpInspect');
+      if (popInspect && S) {
+        const uid = +popInspect.dataset.popUid;
+        if (!isNaN(uid)) { S.selectedUid = uid; SFX.select(); render(); const cp = $('#contextPanel'); if (cp) cp.scrollTop = 0; }
+        return;
+      }
       const actEl = e.target.closest('[data-act]');
       if (actEl && S) {
         const a = currentActions[+actEl.dataset.act];
@@ -2259,7 +2668,9 @@
         else if (S && S.targetMode && S.targetMode.optional) S.targetMode.resolve(null);
       }
     });
-    window.addEventListener('resize', () => { if (S) requestAnimationFrame(renderArrows); });
+    window.addEventListener('resize', () => { if (S) requestAnimationFrame(() => { renderArrows(); renderRipples(); positionBoardPopup(); }); });
+    document.addEventListener('scroll', () => { if (S) requestAnimationFrame(positionBoardPopup); }, { capture: true, passive: true });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (S) requestAnimationFrame(positionBoardPopup); });
   }
 
   /* ============================================================
@@ -2283,6 +2694,8 @@
     setConfig: c => Object.assign(config, c),
     attack: (pi, attUid, tgtUid) => declareAttack(pi, findCard(attUid), findCard(tgtUid)),
     render: () => render(),
+    previewCutin: opts => displayCutin(Object.assign({ cardId: 'shikamaru', technique: '影真似の術', sub: '奈良シカマル', chakra: 1, dmg: 0, side: 'my', kind: 'support' }, opts || {})),
+    hideCutin,
     cards: CARDS
   };
 })();
