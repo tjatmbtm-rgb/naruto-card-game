@@ -15,8 +15,10 @@ import urllib.request
 from playwright.sync_api import sync_playwright
 
 if not os.environ.get('LD_LIBRARY_PATH'):
-    # 環境内の Playwright Chromium が libnspr4 等を要求するため、既存の sysroot を利用
-    os.environ['LD_LIBRARY_PATH'] = '/workspace/work/deb/sysroot/usr/lib/x86_64-linux-gnu:/workspace/work/deb/sysroot/lib/x86_64-linux-gnu'
+    # 環境内の Playwright Chromium が libnspr4 等を要求するため、存在するライブラリディレクトリを利用
+    parts = [d for d in ('/workspace/.pwlibs', '/workspace/work/deb/sysroot/usr/lib/x86_64-linux-gnu', '/workspace/work/deb/sysroot/lib/x86_64-linux-gnu') if os.path.isdir(d)]
+    if parts:
+        os.environ['LD_LIBRARY_PATH'] = ':'.join(parts)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHOTS = os.path.join(ROOT, 'tests', 'screenshots')
@@ -106,8 +108,16 @@ def click_ctx_action(page, text):
     raise AssertionError('context action not found: %r in %r' % (text, texts))
 
 
+def confirm_choice(page, timeout=6000):
+    """選択後・操作後の確認バーで「✅ 確定」を押す（選択→確認→確定の2段階）"""
+    page.wait_for_selector('#choiceBar:not(.hidden) #cbConfirm', timeout=timeout)
+    page.click('#cbConfirm')
+    page.wait_for_timeout(120)
+
+
 def select_hand_card(page, uid):
-    page.locator('#myHand .hand-card[data-uid="%d"]' % uid).first.click()
+    # 手札はカード同士が重なっているため、左端の見えている部分をクリックする
+    page.locator('#myHand .hand-card[data-uid="%d"]' % uid).first.click(position={'x': 14, 'y': 32})
     page.wait_for_timeout(120)
 
 
@@ -218,10 +228,26 @@ def run_all(browser, results, errors):
         print('[OK] matched: seed=%d host=%s(first) guest=%s' % (SEED, h['p0']['dk'], h['p1']['dk']))
         results.append('matching + seed/first sync')
 
-        # ---- host T1: summon choji ----
+        # ---- host T1: 「選択→戻る→別の手を選ぶ」→ 召喚 ----
+        # ホストが手札を選んで操作を押しても確認バー表示中はまだ何も起きず、ゲストにも送られない
         choji = next(c for c in h['p0']['hand'] if c['id'] == 'choji')
+        hinata0 = next(c for c in h['p0']['hand'] if c['id'] == 'hinata')
         select_hand_card(p1, choji['uid'])
         click_ctx_action(p1, '登場させる')
+        p1.wait_for_selector('#choiceBar:not(.hidden) #cbBack', timeout=3000)
+        h_pre = st(p1); g_pre = st(p2)
+        assert len(h_pre['p0']['field']) == 0 and not h_pre['p0']['usedSummon']
+        assert len(g_pre['p1']['field']) == 0
+        # 戻る→別のカードを選ぶ→元のカードに戻って確定
+        p1.click('#cbBack')
+        p1.wait_for_timeout(120)
+        h_back = st(p1)
+        assert len(h_back['p0']['field']) == 0 and not h_back['p0']['usedSummon'] and p1.evaluate('window.__NC.getUI().staged') is None
+        select_hand_card(p1, hinata0['uid'])
+        assert p1.evaluate('window.__NC.getState().selectedUid') == hinata0['uid']
+        select_hand_card(p1, choji['uid'])
+        click_ctx_action(p1, '登場させる')
+        confirm_choice(p1)
         h = wait_state(p1, lambda s: s['phase'] == 'main' and not s['busy'] and len(s['p0']['field']) == 1 and s['p0']['usedSummon'], 'host summoned choji', name='p1')
         g = wait_state(p2, lambda s: len(s['p1']['field']) == 1, 'guest sees host choji', name='p2')
         assert h['p0']['field'][0]['id'] == 'choji' and g['p1']['field'][0]['id'] == 'choji'
@@ -229,6 +255,7 @@ def run_all(browser, results, errors):
         hinata = next(c for c in h['p0']['hand'] if c['id'] == 'hinata')
         select_hand_card(p1, hinata['uid'])
         click_ctx_action(p1, 'サポートにセット')
+        confirm_choice(p1)
         h = wait_state(p1, lambda s: s['phase'] == 'main' and not s['busy'] and len(s['p0']['sup']) == 1, 'host set support', name='p1')
         g = wait_state(p2, lambda s: len(s['p1']['sup']) == 1, 'guest sees host sup', name='p2')
         # guest must NOT see host support card identity (privacy)
@@ -250,10 +277,25 @@ def run_all(browser, results, errors):
         print('[OK] turn passed to guest: guest UI shows あなたの番')
         results.append('turn switch host->guest')
 
-        # ---- guest T2: summon jugo (guest action via host) ----
+        # ---- guest T2: 選択→戻る→別の手を選ぶ→ summon jugo (guest action via host) ----
         jugo = next(c for c in g['p0']['hand'] if c['id'] == 'jugo')
+        karin0 = next(c for c in g['p0']['hand'] if c['id'] == 'karin')
         select_hand_card(p2, jugo['uid'])
         click_ctx_action(p2, '登場させる')
+        p2.wait_for_selector('#choiceBar:not(.hidden) #cbBack', timeout=3000)
+        # ゲストが確認待ちの間、ホストの状態は変わらず、送信もされていない
+        p1.wait_for_timeout(150)
+        h_guest_stage = st(p1)
+        assert len(h_guest_stage['p1']['field']) == 0 and h_guest_stage['acting'] is False
+        p2.click('#cbBack')
+        p2.wait_for_timeout(120)
+        assert p2.evaluate('window.__NC.getUI().staged') is None
+        assert len(st(p1)['p1']['field']) == 0
+        select_hand_card(p2, karin0['uid'])
+        assert p2.evaluate('window.__NC.getState().selectedUid') == karin0['uid']
+        select_hand_card(p2, jugo['uid'])
+        click_ctx_action(p2, '登場させる')
+        confirm_choice(p2)
         h = wait_state(p1, lambda s: s['active'] == 1 and s['phase'] == 'main' and s['remoteActive'] and not s['acting'] and len(s['p1']['field']) == 1, 'host sees guest summon jugo', name='p1')
         g = wait_state(p2, lambda s: s['viewMode'] == 'main' and len(s['p0']['field']) == 1, 'guest sees own jugo', name='p2')
         assert h['p1']['field'][0]['id'] == 'jugo' and g['p0']['field'][0]['id'] == 'jugo'
@@ -261,6 +303,7 @@ def run_all(browser, results, errors):
         karin = next(c for c in g['p0']['hand'] if c['id'] == 'karin')
         select_hand_card(p2, karin['uid'])
         click_ctx_action(p2, 'サポートにセット')
+        confirm_choice(p2)
         h = wait_state(p1, lambda s: s['active'] == 1 and s['phase'] == 'main' and s['remoteActive'] and not s['acting'] and len(s['p1']['sup']) == 1, 'host sees guest sup karin', name='p1')
         g = wait_state(p2, lambda s: s['viewMode'] == 'main' and len(s['p0']['sup']) == 1, 'guest sup karin', name='p2')
         sync_check(h, g)
@@ -272,17 +315,42 @@ def run_all(browser, results, errors):
         print('[OK] guest summon/support/endTurn synced')
         results.append('guest actions (summon/support/end)')
 
-        # ---- host T3: leader attacks guest leader -> guest response chain ----
+        # ---- host T3: アタック対象を選んで戻る→再選択→ leader attacks guest leader -> guest response chain ----
         select_field_card(p1, h['p0']['leaderUid'], zone='leader')
         click_ctx_action(p1, 'リーダーでアタック')
         h = wait_state(p1, lambda s: s['target'] is not None, 'host target prompt', name='p1')
         p1.click('#contextPanel [data-target="%d"]' % h['p1']['leaderUid'])
+        p1.wait_for_selector('#choiceBar:not(.hidden) #cbCancel', timeout=3000)
+        # 候補を選んだ状態から「← 選び直す」で選択解除、その後「✕ やめる」でアタック自体を中止できる
+        p1.click('#cbBack')
+        p1.wait_for_timeout(100)
+        assert p1.evaluate('window.__NC.getUI().targetPending') is None and p1.evaluate('window.__NC.getState().targetMode') is not None
+        p1.click('#cbCancel')
+        p1.wait_for_timeout(250)
+        h_cancel_atk = wait_state(p1, lambda s: s['phase'] == 'main' and not s['busy'] and s['target'] is None, 'host attack canceled', name='p1')
+        assert h_cancel_atk['p0']['leaderRested'] is False and h_cancel_atk['p1']['lp'] == g['p0']['lp']
+        assert p1.evaluate('window.__NC.getState().selectedUid') == h['p0']['leaderUid']
+        # 選び直した別の手（同じリーダー）で改めてアタック→確定
+        click_ctx_action(p1, 'リーダーでアタック')
+        h = wait_state(p1, lambda s: s['target'] is not None, 'host target prompt again', name='p1')
+        p1.click('#contextPanel [data-target="%d"]' % h['p1']['leaderUid'])
+        confirm_choice(p1)
         g = wait_state(p2, lambda s: s['viewMode'] == 'response' and s['response'] and len(s['response']['items']) == 1, 'guest response window', name='p2')
         assert '応答の番' in p2.inner_text('#contextPanel')
         p1.screenshot(path=os.path.join(SHOTS, '02_chain_guest_turn_wait_p1.png'))
         p2.screenshot(path=os.path.join(SHOTS, '02_response_prompt_p2.png'))
         sup_uid = g['response']['items'][0]
+        # ゲストも応答選択で「選んでから戻る（選び直し）」ができ、その間ホストは待機したまま
         p2.click('#contextPanel [data-resp="%d"]' % sup_uid)
+        p2.wait_for_selector('#choiceBar:not(.hidden) #cbBack', timeout=3000)
+        p2.click('#cbBack')
+        p2.wait_for_timeout(120)
+        assert p2.evaluate('window.__NC.getUI().responsePending') is None
+        assert p2.evaluate("() => window.__NC.getState().view && window.__NC.getState().view.mode") == 'response'
+        assert p1.evaluate("() => { const s = window.__NC.getState(); return s.remotePrompt && s.remotePrompt.kind; }") == 'response'
+        assert len(g['response']['items']) == 1
+        p2.click('#contextPanel [data-resp="%d"]' % sup_uid)
+        confirm_choice(p2)
         # wait chain resolution finished on host, then guest sync
         h = wait_state(p1, lambda s: s['T'] == 3 and s['active'] == 0 and s['phase'] == 'main' and not s['busy']
                        and len(s['p1']['field']) == 2 and s['p1']['lp'] == 18 and len(s['p1']['sup']) == 0, 'resolution after karin chain', timeout=20000, name='p1')
@@ -304,6 +372,7 @@ def run_all(browser, results, errors):
         click_ctx_action(p1, 'アタック')
         h = wait_state(p1, lambda s: s['target'] is not None, 'host attack target', name='p1')
         p1.click('#contextPanel [data-target="%d"]' % h['p1']['leaderUid'])
+        confirm_choice(p1)
         h = wait_state(p1, lambda s: s['phase'] == 'main' and not s['busy'] and s['p1']['lp'] == 17, 'choji hit', timeout=20000, name='p1')
         g = wait_state(p2, lambda s: s['viewMode'] == 'wait' and s['p0']['lp'] == 17, 'guest lp 17', timeout=8000, name='p2')
         sync_check(h, g)
@@ -314,7 +383,7 @@ def run_all(browser, results, errors):
         print('[OK] host 2nd attack resolved (guest LP 18->17), turn to guest')
         results.append('attack resolution + turn pass')
 
-        # ---- guest T4: leader attacks host leader -> host local response (hinata -> host local target choice) ----
+        # ---- guest T4: ゲストが対象選択から戻る→再選択→ leader attacks host leader -> host local response ----
         select_field_card(p2, g['p0']['leaderUid'], zone='leader')
         click_ctx_action(p2, 'リーダーでアタック')
         g = wait_state(p2, lambda s: s['viewMode'] == 'target' and s['target'] is not None, 'guest target prompt', name='p2')
@@ -323,13 +392,34 @@ def run_all(browser, results, errors):
         # candidates should include host leader and rested host chars (choji)
         cand_uids = g['target']['candidates']
         assert h['p0']['leaderUid'] in cand_uids
+        # ゲスト: 候補を選んでから「✕ やめる」→ホストに中途半端な攻撃が送られないことを確認
         p2.click('#contextPanel [data-target="%d"]' % h['p0']['leaderUid'])
+        p2.wait_for_selector('#choiceBar:not(.hidden) #cbCancel', timeout=3000)
+        p2.click('#cbCancel')
+        p2.wait_for_timeout(250)
+        g_cancel = wait_state(p2, lambda s: s['viewMode'] == 'main' and s['target'] is None and not s['busy'], 'guest attack canceled', name='p2')
+        h_unchanged = st(p1)
+        assert h_unchanged['p0']['lp'] == h['p0']['lp'] and h_unchanged['response'] is None, ('host state changed on guest cancel', h_unchanged)
+        assert p2.evaluate('window.__NC.getState().selectedUid') == g['p0']['leaderUid']
+        # 改めてアタック→対象選択→確定
+        click_ctx_action(p2, 'リーダーでアタック')
+        g = wait_state(p2, lambda s: s['viewMode'] == 'target' and s['target'] is not None, 'guest target prompt again', name='p2')
+        p2.click('#contextPanel [data-target="%d"]' % h['p0']['leaderUid'])
+        confirm_choice(p2)
         h = wait_state(p1, lambda s: s['response'] is not None and len(s['response']['items']) == 1, 'host response window', name='p1')
         assert '応答の番' in p1.inner_text('#contextPanel')
         p1.wait_for_timeout(200)
         p1.screenshot(path=os.path.join(SHOTS, '05_host_response_p1.png'))
         p2.screenshot(path=os.path.join(SHOTS, '05_guest_waiting_p2.png'))
         p1.click('#contextPanel [data-resp="%d"]' % h['response']['items'][0])
+        p1.wait_for_selector('#choiceBar:not(.hidden) #cbBack', timeout=3000)
+        # 応答でも「選んでから戻る」ができる: 選び直しで発動前の状態に戻る
+        p1.click('#cbBack')
+        p1.wait_for_timeout(120)
+        assert p1.evaluate('window.__NC.getUI().responsePending') is None and p1.evaluate('window.__NC.getState().response') is not None
+        assert p1.evaluate('window.__NC.getState().players[0].chakra.filter(Boolean).length') == h['p0']['chakra']
+        p1.click('#contextPanel [data-resp="%d"]' % h['response']['items'][0])
+        confirm_choice(p1)
         # 八卦空掌のKO対象選択（ホスト側のローカルtargetMode）
         h = wait_state(p1, lambda s: s['target'] is not None, 'host hinata target prompt', timeout=10000, name='p1')
         assert '八卦空掌' in h['target']['prompt'], h['target']['prompt']
@@ -337,6 +427,7 @@ def run_all(browser, results, errors):
         assert jugo_uid in h['target']['candidates']
         p1.screenshot(path=os.path.join(SHOTS, '05b_host_hinata_target_p1.png'))
         p1.click('#contextPanel [data-target="%d"]' % jugo_uid)
+        confirm_choice(p1)
         h = wait_state(p1, lambda s: s['T'] == 4 and s['active'] == 1 and s['phase'] == 'main' and s['remoteActive'] and not s['acting']
                        and len(s['p1']['field']) == 1 and len(s['p0']['sup']) == 0 and s['p0']['lp'] == 14, 'host hinata chain resolved', timeout=25000, name='p1')
         g = wait_state(p2, lambda s: s['viewMode'] == 'main' and len(s['p0']['field']) == 1 and not s['busy'], 'guest back to main', timeout=8000, name='p2')
@@ -476,20 +567,45 @@ def run_all(browser, results, errors):
         assert inj_ret and inj_ret.get('exUid') and inj_ret.get('karinUid') and inj_ret.get('sakuraUid') and inj_ret.get('chojiUid'), inj_ret
         # ゲスト（プレイヤー1）のメイン画面にEX登場の操作が届く
         gm6 = wait_state(m2, lambda s: s['viewMode'] == 'main' and not s['busy'] and any(c['id'] == 'exsasuke' for c in s['p0']['hand']), 'guest sees EX sasuke in main', name='m2')
+        h_before = st(m1)
+        before_field_ids = sorted(c['id'] for c in h_before['p1']['field'])
         select_hand_card(m2, inj_ret['exUid'])
         click_ctx_action(m2, 'EX登場')
         # 1つ目の対象選択: トラッシュに置く「鷹」のキャラ
         t1 = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None, 'guest target1', name='m2')
         assert '鷹' in t1['target']['prompt'], t1['target']
         m2.click('#contextPanel [data-target="%d"]' % inj_ret['karinUid'])
+        confirm_choice(m2)
         t2 = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and 'キャラ1枚' in s['target']['prompt'], 'guest target2', name='m2')
+        # オンライン: 2段目から「1つ前の選択に戻る」→ホストが1段目を再提示（まだ何も消費しない）
+        m2.wait_for_selector('#choiceBar:not(.hidden) #cbBack', timeout=3000)
+        m2.click('#cbBack')
+        t1b = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and '鷹' in s['target']['prompt'], 'guest back to target1', name='m2')
+        h_unpaid = st(m1)
+        assert sorted(c['id'] for c in h_unpaid['p1']['field']) == before_field_ids and h_unpaid['p1']['trash'] == h_before['p1']['trash'], h_unpaid
+        # オンライン: EX登場自体をやめる→ホストの状態は元のまま、ゲストはメインに戻る
+        m2.click('#cbCancel')
+        g_cancel = wait_state(m2, lambda s: s['viewMode'] == 'main' and not s['busy'] and s['target'] is None, 'guest EX canceled', name='m2')
+        h_cancel = st(m1)
+        assert sorted(c['id'] for c in h_cancel['p1']['field']) == before_field_ids and h_cancel['p1']['trash'] == h_before['p1']['trash'], h_cancel
+        assert not any(c['id'] == 'exsasuke' for c in h_cancel['p1']['field']) and any(c['id'] == 'exsasuke' for c in h_cancel['p1']['hand'])
+        assert 'exsasuke' in [c['id'] for c in g_cancel['p0']['hand']]
+        # 選択は残っているので、そのままEX登場をやり直して最後まで選択→確定
+        assert m2.evaluate('window.__NC.getState().selectedUid') == inj_ret['exUid']
+        click_ctx_action(m2, 'EX登場')
+        wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and '鷹' in s['target']['prompt'], 'guest target1 retry', name='m2')
+        m2.click('#contextPanel [data-target="%d"]' % inj_ret['karinUid'])
+        confirm_choice(m2)
+        wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and 'キャラ1枚' in s['target']['prompt'], 'guest target2 retry', name='m2')
         m2.click('#contextPanel [data-target="%d"]' % inj_ret['sakuraUid'])
+        confirm_choice(m2)
         # 2つ目の対象選択（登場時）: 相手（ホスト）のリーダーかキャラ1体
         t3 = wait_state(m2, lambda s: s['viewMode'] == 'target' and s['target'] is not None and 'EXサスケ' in s['target']['prompt'], 'guest exsasuke summon target', timeout=12000, name='m2')
         cands3 = t3['target']['candidates']
         assert inj_ret['leaderUid'] in cands3 and inj_ret['chojiUid'] in cands3, cands3
         m2.screenshot(path=os.path.join(SHOTS, '12_exsasuke_target_prompt_p2.png'))
         m2.click('#contextPanel [data-target="%d"]' % inj_ret['chojiUid'])
+        confirm_choice(m2)
         # ホスト側: 重吾・香燐がトラッシュ、EXサスケ登場、チョウジがアタック不可（このターン1＋相手の次のターン＝S.T+1）
         h6 = wait_state(m1, lambda s: s['active'] == 1 and s['phase'] == 'main' and not s['acting']
                        and any(c['id'] == 'exsasuke' for c in s['p1']['field']), 'host exsasuke summoned', timeout=15000, name='m1')

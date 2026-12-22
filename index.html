@@ -154,7 +154,7 @@
       <div class="player-card opp-card" id="oppCard">
         <div class="pc-head">
           <div class="pc-avatar"><img id="oppAvatar" src="assets/cards/leader_sasuke.webp" alt=""></div>
-          <div class="pc-who"><span id="oppRole">CPU｜後攻</span><b id="oppName">サスケ</b></div>
+          <div class="pc-who"><span id="oppRole">CPU｜後攻</span><b id="oppName">サスケ</b><span class="pc-hand-badge">🖐 手札 <b class="hand-num" data-hand="opp">5</b>枚</span></div>
         </div>
         <div class="pc-life">
           <div class="life-label"><span class="heart">❤</span> LIFE</div>
@@ -176,7 +176,7 @@
       <div class="player-card my-card" id="myCard">
         <div class="pc-head">
           <div class="pc-avatar red"><img id="myAvatar" src="assets/cards/leader_naruto.webp" alt=""></div>
-          <div class="pc-who"><span id="myRole">あなた｜先攻</span><b id="myName">ナルト</b></div>
+          <div class="pc-who"><span id="myRole">あなた｜先攻</span><b id="myName">ナルト</b><span class="pc-hand-badge">🖐 手札 <b class="hand-num" data-hand="my">5</b>枚</span></div>
         </div>
         <div class="pc-life">
           <div class="life-label red"><span class="heart">❤</span> LIFE</div>
@@ -209,13 +209,15 @@
     <main class="board-stage" id="boardStage">
       <div class="board3d" id="board3d">
         <div class="board" id="board">
+          <div class="territory-tag opp">相手の陣地</div>
+          <div class="territory-tag my">あなたの陣地</div>
           <!-- opponent half -->
           <div class="half opp-half">
             <div class="corner left">
-              <div class="zone-label">トラッシュ</div>
+              <div class="zone-label">山札・登場</div>
               <div class="stack-row">
                 <div class="deck-zone" id="oppDeckZone">
-                  <div class="deck-stack"><img src="assets/cards/back_orange.webp" alt=""><span class="count-badge" id="oppDeckCount">23</span></div>
+                  <div class="deck-stack"><img src="assets/cards/back_orange.webp" alt=""><span class="count-badge" id="oppDeckCount">23枚</span></div>
                   <div class="zone-caption">山札</div>
                 </div>
                 <div class="entry-zone" id="oppEntryZone">
@@ -223,14 +225,17 @@
                   <div class="zone-caption">登場カード</div>
                 </div>
               </div>
+              <div class="zone-label trash-label">トラッシュ</div>
               <div class="trash-zone" id="oppTrashZone"><div class="trash-pile" id="oppTrash"></div></div>
             </div>
             <div class="mid">
-              <div class="zone-label chakra-label">チャクラ</div>
+              <div class="zone-label chakra-label">チャクラ <span class="zone-count" id="oppChakraZoneCount">5/5</span></div>
               <div class="chakra-row" id="oppChakraRow"></div>
+              <div class="zone-label sup-label">伏せ札 <span class="zone-count" id="oppSupCount">0/5</span></div>
               <div class="char-slots" id="oppCharSlots"></div>
             </div>
             <div class="corner right">
+              <div class="zone-label">リーダー</div>
               <div class="leader-slot" id="oppLeaderSlot"></div>
             </div>
           </div>
@@ -246,12 +251,16 @@
           <div class="half my-half">
             <div class="corner left"></div>
             <div class="mid">
+              <div class="zone-label sup-label">伏せ札 <span class="zone-count" id="mySupCount">0/5</span></div>
               <div class="char-slots" id="myCharSlots"></div>
+              <div class="zone-label chakra-label">チャクラ <span class="zone-count" id="myChakraZoneCount">5/5</span></div>
               <div class="chakra-row" id="myChakraRow"></div>
-              <div class="zone-label chakra-label">チャクラ</div>
             </div>
             <div class="corner right my-corner">
-              <div class="leader-slot" id="myLeaderSlot"></div>
+              <div class="my-leader-wrap">
+                <div class="zone-label">リーダー</div>
+                <div class="leader-slot" id="myLeaderSlot"></div>
+              </div>
               <div class="my-stack">
                 <div class="stack-row">
                   <div class="entry-zone" id="myEntryZone">
@@ -259,7 +268,7 @@
                     <div class="zone-caption">登場カード</div>
                   </div>
                   <div class="deck-zone" id="myDeckZone">
-                    <div class="deck-stack"><img src="assets/cards/back_orange.webp" alt=""><span class="count-badge" id="myDeckCount">24</span></div>
+                    <div class="deck-stack"><img src="assets/cards/back_orange.webp" alt=""><span class="count-badge" id="myDeckCount">24枚</span></div>
                     <div class="zone-caption">山札</div>
                   </div>
                 </div>
@@ -271,7 +280,7 @@
         </div>
 
         <!-- opponent hand (fan of backs) -->
-        <div class="opp-hand" id="oppHand"><span class="opp-hand-count" id="oppHandCount">×3</span></div>
+        <div class="opp-hand" id="oppHand"><span class="opp-hand-count" id="oppHandCount">手札 3枚</span></div>
       </div>
       <svg id="arrowLayer" class="arrow-layer" aria-hidden="true"></svg>
       <!-- 盤面上の波紋・軌跡エフェクト -->
@@ -296,7 +305,7 @@
 
       <!-- player hand -->
       <div class="hand-dock">
-        <div class="hand-pill">▤ <b>手札</b> <span id="handCount">5</span></div>
+        <div class="hand-pill">▤ <b>手札</b> <span id="handCount">5</span>枚</div>
         <div class="hand-fan" id="myHand"></div>
         <button class="hand-expand" id="handExpandBtn">🔍 拡大</button>
       </div>
@@ -332,6 +341,16 @@
       </div>
       <button id="cutinSkip" class="cutin-skip" type="button">スキップ ⏭</button>
     </div>
+
+    <!-- 選択・確認バー（確定前に戻る／やめる／選び直す） -->
+    <div id="choiceBar" class="choice-bar hidden" role="region" aria-live="polite" aria-label="選択と確認">
+      <div class="cb-info">
+        <div class="cb-kicker" id="cbKicker">選択中</div>
+        <div class="cb-title" id="cbTitle"></div>
+        <div class="cb-sub" id="cbSub"></div>
+      </div>
+      <div class="cb-btns" id="cbBtns"></div>
+    </div>
   </section>
 
   <!-- ================= MULLIGAN (opening hand redraw) ================= -->
@@ -360,7 +379,7 @@
   <!-- hand expand overlay -->
   <div class="expand-backdrop hidden" id="expandBackdrop">
     <div class="expand-inner">
-      <div class="expand-head"><b>あなたの手札</b><button id="expandClose">✕ 閉じる</button></div>
+      <div class="expand-head"><b>あなたの手札 <span id="expandHandCount">5</span>枚</b><button id="expandClose">✕ 閉じる</button></div>
       <div class="expand-cards" id="expandCards"></div>
     </div>
   </div>

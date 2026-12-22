@@ -25,6 +25,17 @@
   let cutinSeq = 0, cutinTimer = null, lastGuestCutinSeq = 0;
   let guestMulliganId = null, guestMulliganSent = false;
   let popupPickUid = null, rippleSeq = 0;
+  /* 選択・確定前に戻るためのUI状態（ローカル操作のみ。確定するまでゲーム状態やオンライン対戦には送らない） */
+  let stagedAction = null; // { uid, label, small, cls, run } 実行前の確認待ちアクション
+  const BACK_SENTINEL = '__NC_BACK__'; // 対象選択の「1つ前の選択に戻る」
+  function clearStagedAction() { stagedAction = null; }
+  function clearAllChoiceUI() {
+    stagedAction = null;
+    if (S) {
+      if (S.targetMode) S.targetMode.pendingUid = null;
+      if (S.response) S.response.pendingUid = null;
+    }
+  }
   const NCNet = window.NCNet || null;
   const QS = new URLSearchParams(location.search);
   const NET_TIMEOUT_MS = Math.max(1, (+QS.get('timeout') || 75)) * 1000; // 相手の応答待ちタイムアウト（?timeout=秒 でテスト用に短縮可）
@@ -239,14 +250,14 @@
     const hand = (S.players[0] && S.players[0].hand) || [];
     const hEl = $('#mulliganHand');
     if (hEl) hEl.innerHTML = hand.map(c => `<div class="m-card"><img src="${cardImg(c)}" alt="${esc(cname(c))}" draggable="false"><span>${esc(cname(c))}</span></div>`).join('');
-    const tr = $('#mulliganTitle'); if (tr) tr.textContent = title;
+    const tr = $('#mulliganTitle'); if (tr) tr.textContent = title.replace('（5枚）', `（${hand.length}枚）`);
     const tx = $('#mulliganText');
     if (tx) tx.textContent = (decided && starting) ? '手札を確認しています…' : (decided ? '選択しました。相手の準備ができたら対戦開始です。' : '先攻・後攻とも1回だけ、5枚まとめて山札に戻してシャッフルし、引き直せます。');
     const rb = $('#mulliganRedraw'), kb = $('#mulliganKeep');
     if (rb) rb.disabled = decided;
     if (kb) kb.disabled = decided;
     const st = $('#mulliganStatus');
-    if (st) st.textContent = decided ? (starting ? '対戦を開始します…' : '選択を送信しました。相手の選択を待っています…') : '';
+    if (st) st.textContent = decided ? (starting ? '対戦を開始します…' : '選択を送信しました。相手の選択を待っています…') : `手札 ${hand.length}枚`;
   }
   async function beginMulliganOffline() {
     const st = S;
@@ -297,6 +308,7 @@
   }
 
   function startGame() {
+    clearAllChoiceUI();
     const humanFirst = config.order === 'first' ? true : config.order === 'second' ? false : Math.random() < 0.5;
     const p0 = newPlayer(0, config.deck, true, !humanFirst);
     const p1 = newPlayer(1, config.deck === 'N' ? 'S' : 'N', false, humanFirst);
@@ -320,6 +332,7 @@
   let bcastTimer = null, bcastAgain = false;
 
   function startOnlineGame(msg) {
+    clearAllChoiceUI();
     netSession.role = msg.role;
     netSession.seed = msg.seed;
     netSession.opponentDeck = msg.opponentDeck;
@@ -376,6 +389,7 @@
      ============================================================ */
   async function beginTurn(pi) {
     if (S.over) return;
+    clearAllChoiceUI();
     const p = S.players[pi];
     S.mulligan = null;
     S.active = pi; S.T++; p.turnNo++;
@@ -419,6 +433,7 @@
 
   async function endTurn() {
     if (!S || S.over) return;
+    clearAllChoiceUI();
     S.busy = true; S.targetMode = null; S.response = null; S.chain = []; S.arrows = []; S.resolving = null; S.banner = null;
     S.selectedUid = null; S.glow = null;
     for (const p of S.players) {
@@ -877,7 +892,7 @@
     return new Promise(resolve => {
       hideCutin();
       S.response = {
-        player: pi, items: usable.map(c => c.uid), lastItem,
+        player: pi, items: usable.map(c => c.uid), lastItem, pendingUid: null,
         resolve: card => { S.response = null; render(); resolve(card || null); }
       };
       S.phase = 'response';
@@ -927,8 +942,12 @@
     opts = opts || {};
     return new Promise(resolve => {
       const id = ++promptSeq;
+      const cancelable = opts.cancelable != null ? opts.cancelable : (opts.optional !== false);
       S.remotePrompt = {
         id, kind: 'target', prompt, optional: opts.optional !== false,
+        cancelable, mandatory: !cancelable,
+        cancelLabel: opts.cancelLabel || (opts.optional === false ? 'キャンセル不可' : '選ばない（やめる）'),
+        allowBack: !!opts.allowBack, backLabel: opts.backLabel || '1つ前の選択に戻る',
         candidates: candidates.map(c => c.uid),
         candInfo: candidates.map(c => ({
           uid: c.uid,
@@ -973,21 +992,48 @@
   }
 
   async function exAction(pi, ex) {
-    const p = S.players[pi]; const picks = [];
+    const p = S.players[pi];
+    // EX登場は「選択→確定」を1段ずつ確認でき、確定（全コスト選択完了）までは何も消費しない。
+    // 2段目からは1段目へ戻って選び直せる／途中でEX登場自体をやめられる。
+    const steps = [];
     if (ex.id === 'bunta' || ex.id === 'exnaruto') {
-      const a = exSacrificeCandidates(p, ex);
-      const pick = await chooseTarget(p, `トラッシュに置く：パワー10以上のキャラ（${ex.d.ex.cond}）`, a, { optional: false, cpuPick: cs => cs.slice().sort((x, y) => scoreFor(pi, x) - scoreFor(pi, y))[0] });
-      if (!pick) return; picks.push(pick);
+      steps.push({ prompt: `トラッシュに置く：パワー10以上のキャラ（${ex.d.ex.cond}）`, cands: () => exSacrificeCandidates(p, ex) });
     }
     if (ex.id === 'exsasuke') {
-      const a = exSacrificeCandidates(p, ex);
-      const pick = await chooseTarget(p, 'トラッシュに置く：「鷹」のキャラ', a, { optional: false, cpuPick: cs => cs.slice().sort((x, y) => scoreFor(pi, x) - scoreFor(pi, y))[0] });
-      if (!pick) return; picks.push(pick);
+      steps.push({ prompt: 'トラッシュに置く：「鷹」のキャラ', cands: () => exSacrificeCandidates(p, ex) });
     }
     if (ex.id === 'exnaruto' || ex.id === 'exsasuke' || ex.id === 'manda') {
-      const a = p.field.filter(c => !picks.includes(c));
-      const pick = await chooseTarget(p, `トラッシュに置く：キャラ1枚（${ex.d.ex.cond}）`, a, { optional: false, cpuPick: cs => cs.slice().sort((x, y) => scoreFor(pi, x) - scoreFor(pi, y))[0] });
-      if (!pick) return; picks.push(pick);
+      steps.push({ prompt: `トラッシュに置く：キャラ1枚（${ex.d.ex.cond}）`, cands: prev => p.field.filter(c => !prev.includes(c)) });
+    }
+    const picks = [];
+    let si = 0;
+    while (si < steps.length) {
+      if (S.over) return;
+      const st = steps[si];
+      const cands = st.cands(picks);
+      if (!cands.length) {
+        if (pi === 0) S.selectedUid = ex.uid;
+        toast('コストにできるキャラがいません');
+        return;
+      }
+      const pick = await chooseTarget(p, st.prompt, cands, {
+        optional: true, cancelable: true, cancelLabel: 'EX登場をやめる',
+        allowBack: si > 0, backLabel: '1つ前の選択に戻る（選び直す）',
+        promptStage: steps.length > 1 ? `${si + 1}/${steps.length}` : '',
+        cpuPick: cs => cs.slice().sort((x, y) => scoreFor(pi, x) - scoreFor(pi, y))[0]
+      });
+      if (pick === BACK_SENTINEL) {
+        if (si > 0) { si--; picks.pop(); }
+        continue;
+      }
+      if (!pick) {
+        // まだコストを払っていないので、そのままEX登場をやめて元の選択状態へ戻せる
+        if (pi === 0) S.selectedUid = ex.uid;
+        toast('EX登場をやめました');
+        return;
+      }
+      picks.push(pick);
+      si++;
     }
     await payEX(p, ex, picks);
   }
@@ -1017,7 +1063,7 @@
     if (!c || !S || !S.view || S.view.mode !== 'main' || !S.view.offer) return [];
     const acts = (S.view.offer.actions || []).filter(a => a.uid === c.uid);
     return acts.map(a => ({
-      label: a.label, small: a.small || '', cls: a.cls || '',
+      label: a.label, small: a.small || '', cls: a.cls || '', direct: !!a.direct,
       run: () => sendGuestAction(c.uid, a.label, a.small || '')
     }));
   }
@@ -1037,19 +1083,19 @@
     if (c.zone === 'hand') {
       if (c.d.type === 'char' && !p.usedSummon && p.field.length < 5) out.push({ label: '登場させる（登場カードをレスト）', small: `DMG ${c.d.dmg} / POW ${c.d.pow} / HP ${c.d.hp}`, cls: '', run: () => summonAction(pi, c) });
       if (c.d.sup && p.sup.length < 5) out.push({ label: `サポートにセット（忍術：${c.d.sup.n}）`, small: `チャクラ${c.d.sup.c}・${TIMING_LABEL[c.d.sup.t]}`, cls: 'blue', run: () => setSupportAction(pi, c) });
-      if (c.d.type === 'ex' && canEX(p, c).ok) out.push({ label: `EX登場（${c.d.ex.cond}）`, small: '条件を満たすキャラをトラッシュへ', cls: 'blue', run: () => exMainAction(pi, c) });
+      if (c.d.type === 'ex' && canEX(p, c).ok) out.push({ label: `EX登場（${c.d.ex.cond}）`, small: '条件を満たすキャラをトラッシュへ', cls: 'blue', direct: true, run: () => exMainAction(pi, c) });
     }
     if (c.zone === 'sup' && c.owner === pi) {
       if (canActivateSupport(pi, c, null)) out.push({ label: `発動：${c.d.sup.n}（チャクラ${c.d.sup.c}）`, small: supportDesc(c), cls: '', run: () => activateSupportAction(pi, c) });
     }
     if (c.zone === 'field' && c.owner === pi) {
-      if (canAttack(c)) out.push({ label: 'アタック', small: `POW ${powOf(c)} / DMG ${dmgOf(c)}`, cls: '', run: () => attackAction(pi, c) });
+      if (canAttack(c)) out.push({ label: 'アタック', small: `POW ${powOf(c)} / DMG ${dmgOf(c)}`, cls: '', direct: true, run: () => attackAction(pi, c) });
       if (c.id === 'ino' && inoReady(p)) out.push({ label: '起動：猪鹿蝶（3人に速攻・パワー+5・ダメージ+1）', small: 'ターン1回', cls: 'blue', run: () => inoAction(pi) });
     }
     if (c.zone === 'leader' && c.owner === pi) {
-      if (canAttack(c)) out.push({ label: 'リーダーでアタック', small: `DMG ${dmgOf(c)} / POW ${powOf(c)}`, cls: '', run: () => attackAction(pi, c) });
-      if (p.dk === 'N' && chakraAvail(p) >= 1 && p.field.length > 0) out.push({ label: '起動：チャクラ1枚でキャラのパワー+3', small: 'このターン中', cls: 'blue', run: () => leaderBuffAction(pi) });
-      if (p.dk === 'S' && !p.usedLeaderMain && p.deck.length && p.hand.length) out.push({ label: '起動：1枚引いて、手札1枚をデッキの上へ', small: 'ターン1回', cls: 'blue', run: () => sasukeDrawAction(pi) });
+      if (canAttack(c)) out.push({ label: 'リーダーでアタック', small: `DMG ${dmgOf(c)} / POW ${powOf(c)}`, cls: '', direct: true, run: () => attackAction(pi, c) });
+      if (p.dk === 'N' && chakraAvail(p) >= 1 && p.field.length > 0) out.push({ label: '起動：チャクラ1枚でキャラのパワー+3', small: 'このターン中', cls: 'blue', direct: true, run: () => leaderBuffAction(pi) });
+      if (p.dk === 'S' && !p.usedLeaderMain && p.deck.length && p.hand.length) out.push({ label: '起動：1枚引いて、手札1枚をデッキの上へ', small: 'ターン1回', cls: 'blue', direct: true, run: () => sasukeDrawAction(pi) });
       if (canRecover(p)) out.push({ label: '回復：リーダーをレストしてチャクラを全部表に', small: '第2ターン以降', cls: 'blue', run: () => recoverAction(pi) });
     }
     return out;
@@ -1061,6 +1107,7 @@
     if (S.active !== pi || S.phase !== 'main') return;
     if (pi === 0) { if (S.busy) return; S.busy = true; }
     else { if (S.online !== 'host' || !(S.remote && S.remote.active) || S.acting) return; }
+    clearStagedAction();
     S.acting = true;
     S.targetMode = null; S.banner = null; S.selectedUid = null;
     render();
@@ -1121,11 +1168,27 @@
   function sasukeDrawAction(pi) {
     return runMainAction(pi, async () => {
       const p = S.players[pi];
+      if (!p.deck.length || !p.hand.length) return;
+      const drawn = p.deck[0];
       p.usedLeaderMain = true;
       drawCards(p, 1);
       if (S.over) return;
-      const card = await chooseTarget(p, 'デッキの上に置く手札を1枚選ぶ', p.hand, { optional: false });
-      if (card) { p.hand.splice(p.hand.indexOf(card), 1); card.zone = 'deck'; p.deck.unshift(card); log(`${pn(p)}：1枚引き、${cname(card)}をデッキの上に置いた`); toast('デッキの上に戻した'); }
+      const card = await chooseTarget(p, 'デッキの上に置く手札を1枚選ぶ（やめると起動前に戻ります）', p.hand, {
+        optional: true, cancelable: true, cancelLabel: 'ドロー起動をやめる（元に戻す）',
+        cpuPick: cs => cs.slice().sort((a, b) => (a.d.pow + (a.d.sup ? 3 : 0)) - (b.d.pow + (b.d.sup ? 3 : 0)))[0]
+      });
+      if (!card) {
+        // やめた場合はドローと起動を元に戻す（チャクラ・手札・山札の順番は元のまま）
+        const di = p.hand.indexOf(drawn);
+        if (di >= 0) p.hand.splice(di, 1);
+        p.deck.unshift(drawn); p.usedLeaderMain = false;
+        log(`${pn(p)}：ドロー起動をやめた（元に戻した）`);
+        if (pi === 0) S.selectedUid = p.leader.uid;
+        render(); await wait(200);
+        return;
+      }
+      p.hand.splice(p.hand.indexOf(card), 1); card.zone = 'deck'; p.deck.unshift(card);
+      log(`${pn(p)}：1枚引き、${cname(card)}をデッキの上に置いた`); toast('デッキの上に戻した');
       render(); await wait(250);
     });
   }
@@ -1133,8 +1196,12 @@
     return runMainAction(pi, async () => {
       const p = S.players[pi];
       if (chakraAvail(p) < 1) return;
-      const pick = await chooseTarget(p, 'リーダー：チャクラ1枚を裏向きにして、パワー+3するキャラを選ぶ', allFieldChars(), { optional: true });
+      const pick = await chooseTarget(p, 'リーダー：チャクラ1枚を裏向きにして、パワー+3するキャラを選ぶ', allFieldChars(), {
+        optional: true, cancelable: true, cancelLabel: 'リーダー効果をやめる',
+        cpuPick: cs => cpuPickOwn(pi, cs)
+      });
       if (pick) { spendChakra(p, 1); pick.pm += 3; SFX.support(); log(`${pn(p)}：リーダーの効果で ${cname(pick)} のパワー+3（${powOf(pick)}）`); toast(`${cname(pick)} POW+3`); }
+      else if (pi === 0) S.selectedUid = p.leader.uid;
       render();
     });
   }
@@ -1145,8 +1212,15 @@
     return runMainAction(pi, async () => {
       const opp = S.players[1 - pi];
       const cands = [opp.leader, ...opp.field.filter(c => c.rested)];
-      const pick = await chooseTarget(S.players[pi], `${cname(card)} のアタック先を選ぶ（相手リーダーか、レスト中の相手キャラ）`, cands, { optional: true });
-      if (!pick) return;
+      const pick = await chooseTarget(S.players[pi], `${cname(card)} のアタック先を選ぶ（相手リーダーか、レスト中の相手キャラ）`, cands, {
+        optional: true, cancelable: true, cancelLabel: 'アタックをやめる',
+        cpuPick: cs => cs[0]
+      });
+      if (!pick) {
+        if (pi === 0) S.selectedUid = card.uid;
+        toast('アタックをやめました');
+        return;
+      }
       S.selectedUid = null;
       await declareAttack(pi, card, pick);
     });
@@ -1205,9 +1279,18 @@
     if (S.online === 'host' && p.i === 1) return remoteChooseTarget(p, prompt, candidates, opts);
     return new Promise(resolve => {
       if (p.human) {
+        const cancelable = opts.cancelable != null ? opts.cancelable : (opts.optional !== false);
         S.targetMode = {
-          prompt, candidates: candidates.map(c => c.uid), optional: opts.optional !== false, label: opts.label || null,
-          resolve: c => { if (S.targetMode) { S.targetMode = null; render(); } resolve(c || null); }
+          prompt, candidates: candidates.map(c => c.uid), optional: opts.optional !== false,
+          cancelable, mandatory: !cancelable,
+          cancelLabel: opts.cancelLabel || (opts.optional === false ? 'キャンセル不可' : '選ばない（やめる）'),
+          allowBack: !!opts.allowBack, backLabel: opts.backLabel || '1つ前の選択に戻る',
+          promptStage: opts.promptStage || '',
+          label: opts.label || null, pendingUid: null,
+          resolve: c => {
+            if (S.targetMode) { S.targetMode = null; render(); }
+            resolve(c || null);
+          }
         };
         render();
       } else {
@@ -1217,23 +1300,129 @@
     });
   }
 
+  /* ---- 選択→確認→確定（戻る／やめる／選び直す）の共通操作 ---- */
+  function pickTargetCandidate(uid) {
+    if (!S || !S.targetMode) return;
+    if (!S.targetMode.candidates.includes(uid)) { SFX.error(); toast('光っているカードを選んでください'); return; }
+    S.targetMode.pendingUid = (S.targetMode.pendingUid === uid) ? null : uid;
+    SFX.select();
+    render();
+  }
+  function confirmTargetPick() {
+    if (!S || !S.targetMode) return;
+    const tm = S.targetMode, uid = tm.pendingUid;
+    if (!uid) { SFX.error(); toast('先に候補を選んでください'); return; }
+    const c = findCard(uid); if (!c) return;
+    SFX.click();
+    tm.resolve(c);
+  }
+  function clearTargetPick() {
+    if (!S || !S.targetMode) return;
+    S.targetMode.pendingUid = null; SFX.click(); render();
+  }
+  function prevTargetPick() {
+    if (!S || !S.targetMode) return;
+    if (!S.targetMode.allowBack) return;
+    SFX.click();
+    S.targetMode.resolve(BACK_SENTINEL);
+  }
+  function cancelTargetPick() {
+    if (!S || !S.targetMode) return;
+    const tm = S.targetMode;
+    if (!tm.cancelable) { SFX.error(); toast('この効果は必須のためキャンセルできません'); return; }
+    SFX.click();
+    tm.resolve(null);
+  }
+  function backTargetOrCancel() {
+    if (!S || !S.targetMode) return;
+    const tm = S.targetMode;
+    if (tm.pendingUid) { clearTargetPick(); return; }
+    if (tm.allowBack) { prevTargetPick(); return; }
+    if (tm.cancelable) { cancelTargetPick(); return; }
+    SFX.error(); toast('この効果は必須のためキャンセルできません（候補は選び直せます）');
+  }
+
+  function armResponse(uid) {
+    if (!S || !S.response) return;
+    if (!S.response.items.includes(uid)) { SFX.error(); toast('光っているサポートカードを選んでください'); return; }
+    S.response.pendingUid = (S.response.pendingUid === uid) ? null : uid;
+    if (S.response.pendingUid) S.selectedUid = uid;
+    SFX.select();
+    render();
+  }
+  function confirmResponsePick(uid) {
+    if (!S || !S.response) return;
+    const resp = S.response;
+    const targetUid = uid != null ? uid : resp.pendingUid;
+    if (!targetUid) { SFX.error(); toast('先に発動するサポートを選んでください'); return; }
+    if (!resp.items.includes(targetUid)) return;
+    const c = findCard(targetUid); if (!c) return;
+    SFX.click();
+    resp.resolve(c);
+  }
+  function clearResponsePick() {
+    if (!S || !S.response) return;
+    S.response.pendingUid = null; SFX.click(); render();
+  }
+
+  function stageAction(a) {
+    if (!a || !S || S.over) return;
+    if (S.online === 'guest') {
+      if (!S.view || S.view.mode !== 'main' || S.busy || S.active !== 0) return;
+    } else if (S.active !== 0 || S.phase !== 'main' || S.busy) {
+      return;
+    }
+    stagedAction = { uid: a.uid || (S.selectedUid || null), label: a.label, small: a.small || '', cls: a.cls || '', run: a.run, direct: !!a.direct };
+    SFX.select();
+    render();
+  }
+  function cancelStagedAction() {
+    if (!stagedAction) return;
+    stagedAction = null; SFX.click(); render();
+  }
+  function confirmStagedAction() {
+    if (!stagedAction) return;
+    const a = stagedAction;
+    if (S) {
+      if (S.over) { stagedAction = null; render(); return; }
+      if (S.online === 'guest') {
+        if (!S.view || S.view.mode !== 'main' || S.busy) { stagedAction = null; render(); return; }
+      } else if (S.active !== 0 || S.phase !== 'main' || S.busy) {
+        stagedAction = null; render(); return;
+      }
+    }
+    stagedAction = null;
+    SFX.click();
+    render();
+    try { Promise.resolve(a.run()); } catch (e) { console.error(e); }
+  }
+  function handleActionClick(a) {
+    if (!a || !S) return;
+    if (a.direct) {
+      // 対象選択・コスト選択に入る操作：選択画面自体に「← 戻る／やめる」があるので直接開く
+      clearStagedAction();
+      SFX.click();
+      a.run();
+    } else {
+      stageAction(a);
+    }
+  }
+  function deselectCard() {
+    if (!S) return;
+    if (stagedAction) { stagedAction = null; render(); return; }
+    if (S.selectedUid == null) return;
+    S.selectedUid = null; SFX.click(); render();
+  }
+
   function handleCardClick(uid) {
     if (!S) return;
-    if (S.targetMode) {
-      if (S.targetMode.candidates.includes(uid)) {
-        const c = findCard(uid);
-        SFX.click();
-        S.targetMode.resolve(c);
-      } else { SFX.error(); toast('光っているカードを選んでください'); }
-      return;
-    }
+    if (S.targetMode) { pickTargetCandidate(uid); return; }
     if (S.response) {
-      if (S.response.items.includes(uid)) {
-        const c = findCard(uid);
-        if (c) { SFX.click(); S.response.resolve(c); }
-      } else { SFX.error(); toast('光っているサポートカードを選んでください'); }
+      if (S.response.player === 0) armResponse(uid);
+      else { SFX.error(); toast('光っているサポートカードを選んでください'); }
       return;
     }
+    if (stagedAction) stagedAction = null; // 別のカードを選ぶと確認待ちは取り消し
     if (S.busy && !(S.over)) { /* inspecting allowed */ }
     S.selectedUid = (S.selectedUid === uid) ? null : uid;
     SFX.select();
@@ -1334,7 +1523,13 @@
     } else if (S.remotePrompt) {
       if (S.remotePrompt.kind === 'target') {
         v.mode = 'target';
-        v.target = { id: S.remotePrompt.id, prompt: flipWords(S.remotePrompt.prompt), optional: S.remotePrompt.optional, candidates: S.remotePrompt.candInfo };
+        v.target = {
+          id: S.remotePrompt.id, prompt: flipWords(S.remotePrompt.prompt), optional: S.remotePrompt.optional,
+          cancelable: S.remotePrompt.cancelable !== false, mandatory: S.remotePrompt.mandatory === true,
+          cancelLabel: flipWords(S.remotePrompt.cancelLabel || '選ばない（やめる）'),
+          allowBack: !!S.remotePrompt.allowBack, backLabel: flipWords(S.remotePrompt.backLabel || '1つ前の選択に戻る'),
+          candidates: S.remotePrompt.candInfo
+        };
       } else if (S.remotePrompt.kind === 'response') {
         v.mode = 'response';
         v.response = Object.assign({ id: S.remotePrompt.id }, responseViewFor(S.remotePrompt.lastItem, S.remotePrompt.items));
@@ -1344,7 +1539,7 @@
       const p1 = S.players[1];
       const actions = [];
       for (const c of [...p1.hand, ...p1.sup, ...p1.field, p1.leader]) {
-        for (const a of getActionsFor(1, c)) actions.push({ uid: c.uid, label: flipWords(a.label), small: flipWords(a.small || ''), cls: a.cls || '' });
+        for (const a of getActionsFor(1, c)) actions.push({ uid: c.uid, label: flipWords(a.label), small: flipWords(a.small || ''), cls: a.cls || '', direct: !!a.direct });
       }
       v.offer = { actions };
     } else if (S.resolving || S.phase === 'resolving') {
@@ -1390,6 +1585,8 @@
     const snap = msg.snap, v = msg.view;
     if (!snap || !v) return;
     const prevSel = S ? S.selectedUid : null;
+    const prevTargetPending = (S && S.targetMode) ? { id: S.targetMode.viewId, uid: S.targetMode.pendingUid } : null;
+    const prevRespPending = (S && S.response) ? { id: S.response.viewId, uid: S.response.pendingUid } : null;
     const prevSig = S ? { arrows: JSON.stringify(S.arrows || []), hit: S.hitUid } : null;
     const mkP = (ps, idx) => {
       const buildC = c => {
@@ -1429,19 +1626,29 @@
     if (v.mode === 'target' && v.target) {
       const labels = {};
       for (const c of v.target.candidates || []) labels[c.uid] = { label: c.label, small: c.small };
+      const candUids = (v.target.candidates || []).map(c => c.uid);
+      const keepPending = (prevTargetPending && prevTargetPending.id === v.target.id && candUids.includes(prevTargetPending.uid)) ? prevTargetPending.uid : null;
+      const cancelable = v.target.cancelable != null ? !!v.target.cancelable : !!v.target.optional;
       newS.targetMode = {
-        prompt: v.target.prompt, candidates: (v.target.candidates || []).map(c => c.uid), optional: !!v.target.optional,
-        labels,
+        viewId: v.target.id, prompt: v.target.prompt, candidates: candUids, optional: !!v.target.optional,
+        cancelable, mandatory: v.target.mandatory != null ? !!v.target.mandatory : !cancelable,
+        cancelLabel: v.target.cancelLabel || (v.target.optional ? '選ばない（やめる）' : 'キャンセル不可'),
+        allowBack: !!v.target.allowBack, backLabel: v.target.backLabel || '1つ前の選択に戻る',
+        promptStage: v.target.promptStage || '',
+        labels, pendingUid: keepPending,
         resolve: c => {
           if (!S || !S.targetMode) return;
           S.targetMode = null; S.busy = true; render();
-          sendToHost({ t: 'target', id: v.target.id, uid: c ? c.uid : null });
+          if (c === BACK_SENTINEL) sendToHost({ t: 'target', id: v.target.id, back: true });
+          else sendToHost({ t: 'target', id: v.target.id, uid: c ? c.uid : null });
         }
       };
     }
     if (v.mode === 'response' && v.response) {
+      const items = (v.response.choices || []).map(c => c.uid);
+      const keepPending = (prevRespPending && prevRespPending.id === v.response.id && items.includes(prevRespPending.uid)) ? prevRespPending.uid : null;
       newS.response = {
-        player: 0, items: (v.response.choices || []).map(c => c.uid), lastItem: null, viewData: v.response,
+        viewId: v.response.id, player: 0, items, lastItem: null, viewData: v.response, pendingUid: keepPending,
         resolve: c => {
           if (!S || !S.response) return;
           S.response = null; S.busy = true; render();
@@ -1449,6 +1656,7 @@
         }
       };
     }
+    if (v.mode !== 'main') stagedAction = null;
     S = newS;
     // ゲスト側のカットイン演出・波紋（ホストから届いたイベントを再生）
     if (v.cutin && v.cutin.seq > lastGuestCutinSeq) {
@@ -1506,6 +1714,7 @@
     if (data.t === 'target') {
       const rp = S.remotePrompt;
       if (!rp || rp.kind !== 'target' || rp.id !== data.id) { broadcastNow(); return; }
+      if (data.back) { if (rp.allowBack) rp.resolve(BACK_SENTINEL); else broadcastNow(); return; }
       if (data.uid == null) { if (rp.optional) rp.resolve(null); else broadcastNow(); return; }
       if (!rp.candidates.includes(data.uid)) { broadcastNow(); return; }
       rp.resolve(findCard(data.uid));
@@ -1944,7 +2153,7 @@
     if (S.response && S.response.player === 0) {
       const items = (S.response.items || []).slice();
       if (!items.length) return null;
-      const uid = items.includes(S.selectedUid) ? S.selectedUid : (items.includes(popupPickUid) ? popupPickUid : items[0]);
+      const uid = items.includes(S.response.pendingUid) ? S.response.pendingUid : (items.includes(S.selectedUid) ? S.selectedUid : (items.includes(popupPickUid) ? popupPickUid : items[0]));
       popupPickUid = uid;
       const c = findCard(uid); if (!c) return null;
       let label = c.d.sup ? c.d.sup.n : cname(c);
@@ -1983,7 +2192,9 @@
     $('#bpName').textContent = ctx.name;
     $('#bpDesc').textContent = ctx.desc || '';
     const btnA = $('#bpActivate');
-    btnA.innerHTML = `<span>⚡ 発動</span><i>♦${ctx.cost}</i>`;
+    const armed = (ctx.mode === 'response' && S.response && S.response.pendingUid === ctx.uid);
+    btnA.innerHTML = `<span>${armed ? '✅ 発動を確定' : '⚡ 発動'}</span><i>♦${ctx.cost}</i>`;
+    btnA.classList.toggle('armed', !!armed);
     btnA.dataset.popUid = String(ctx.uid);
     $('#bpPass').classList.toggle('hidden', ctx.mode !== 'response');
     $('#bpInspect').dataset.popUid = String(ctx.uid);
@@ -2027,13 +2238,14 @@
     if (!S) return;
     const c = findCard(uid); if (!c) return;
     if (S.response && S.response.player === 0 && S.response.items.includes(uid)) {
-      SFX.click();
-      S.response.resolve(c);
+      // 1回目は選択（確認バー表示）、同じカードで「発動を確定」を押すと発動する
+      if (S.response.pendingUid === uid) confirmResponsePick(uid);
+      else armResponse(uid);
       return;
     }
     if (S.active === 0 && S.phase === 'main' && !S.busy && !S.over) {
-      const act = getActionsFor(0, c).find(a => /発動/.test(a.label));
-      if (act) { SFX.click(); act.run(); }
+      const act = getActions(c).find(a => /発動/.test(a.label));
+      if (act) handleActionClick(act);
     }
   }
 
@@ -2163,8 +2375,95 @@
     renderHint();
     renderMulligan();
     renderBoardPopup();
+    renderChoiceBar();
     requestAnimationFrame(() => { renderArrows(); renderRipples(); positionBoardPopup(); });
     if (S.online === 'host') scheduleBroadcast();
+  }
+
+  /* ---- 選択・確認バー（確定前に「← 戻る／やめる／選び直す」） ---- */
+  function renderChoiceBar() {
+    const el = $('#choiceBar'); if (!el) return;
+    const gameEl = $('#game');
+    const gameVisible = gameEl && !gameEl.classList.contains('hidden');
+    if (!S || S.over || !gameVisible) {
+      el.classList.add('hidden');
+      if (gameEl) { gameEl.classList.remove('choice-on'); gameEl.dataset.choiceMode = ''; }
+      return;
+    }
+    let mode = '', kicker = '', title = '', sub = '', buttons = [];
+    if (S.targetMode) {
+      const tm = S.targetMode;
+      const pend = tm.pendingUid;
+      const pc = pend ? findCard(pend) : null;
+      const lab = pend ? ((tm.labels && tm.labels[pend] && tm.labels[pend].label) || (pc ? cname(pc) : '')) : '';
+      mode = 'target';
+      kicker = (tm.mandatory ? '効果の対象を選択（必須）' : '対象を選択') + (tm.promptStage ? ` ${tm.promptStage}` : '');
+      title = pend ? `選択中：${lab}` : tm.prompt;
+      if (pend) {
+        sub = 'このカードでよければ「確定」、別の候補なら「選び直す」';
+        buttons.push({ id: 'cbConfirm', label: '✅ これで確定', cls: 'primary', act: 'confirm-target' });
+        buttons.push({ id: 'cbBack', label: '← 選び直す', cls: 'ghost', act: 'clear-target' });
+        if (tm.allowBack) buttons.push({ id: 'cbPrev', label: '↩ ' + (tm.backLabel || '1つ前の選択に戻る'), cls: 'ghost', act: 'prev-target' });
+        if (tm.cancelable) buttons.push({ id: 'cbCancel', label: '✕ やめる', cls: 'danger', act: 'cancel-target' });
+      } else if (tm.mandatory) {
+        sub = '必須効果：キャンセル不可（候補は選び直せます）。光っているカードをタップ';
+      } else if (tm.allowBack) {
+        sub = '1つ前の選択に戻るか、候補を選んでください';
+        buttons.push({ id: 'cbBack', label: '← ' + (tm.backLabel || '1つ前の選択に戻る'), cls: 'ghost', act: 'prev-target' });
+        buttons.push({ id: 'cbCancel', label: '✕ やめる', cls: 'danger', act: 'cancel-target' });
+      } else {
+        sub = `光っているカードをタップ。「${tm.cancelLabel || 'やめる'}」で確定前に戻れます`;
+        buttons.push({ id: 'cbCancel', label: '← ' + (tm.cancelLabel || 'やめる'), cls: 'ghost', act: 'cancel-target' });
+      }
+    } else if (S.response && S.response.player === 0) {
+      const resp = S.response;
+      if (resp.pendingUid) {
+        const c = findCard(resp.pendingUid);
+        mode = 'response';
+        kicker = '応答の確認';
+        title = `${c && c.d.sup ? c.d.sup.n : (c ? cname(c) : 'サポート')} を発動しますか？`;
+        sub = c && c.d.sup ? `チャクラ -${c.d.sup.c}／${supportDesc(c)}` : '';
+        buttons.push({ id: 'cbConfirm', label: '✅ 発動を確定', cls: 'primary', act: 'confirm-response' });
+        buttons.push({ id: 'cbBack', label: '← 選び直す', cls: 'ghost', act: 'clear-response' });
+        buttons.push({ id: 'cbCancel', label: '見送る', cls: 'danger', act: 'pass-response' });
+      }
+    } else if (stagedAction) {
+      const c = stagedAction.uid ? findCard(stagedAction.uid) : null;
+      const valid = c && c.owner === 0 && ['hand', 'sup', 'field', 'leader'].includes(c.zone) && S.phase === 'main' && S.active === 0 && !S.busy && !S.over;
+      if (!valid) {
+        stagedAction = null;
+      } else {
+        mode = 'action';
+        kicker = '確定前の確認';
+        title = `${cname(c)}：${stagedAction.label}`;
+        sub = (stagedAction.small ? stagedAction.small + ' ／ ' : '') + '確定しますか？';
+        buttons.push({ id: 'cbConfirm', label: '✅ 確定する', cls: 'primary', act: 'confirm-action' });
+        buttons.push({ id: 'cbBack', label: '← 戻る', cls: 'ghost', act: 'cancel-action' });
+      }
+    } else if (S.selectedUid != null && !S.resolving) {
+      const c = findCard(S.selectedUid);
+      if (c) {
+        mode = 'select';
+        kicker = '選択中';
+        title = `${cname(c)}（${whereLabel(c).replace('・', '')}）`;
+        sub = '同じカード再タップ・空白・Esc・「選択解除」で戻れます';
+        buttons.push({ id: 'cbBack', label: '✕ 選択解除', cls: 'ghost', act: 'deselect' });
+      }
+    }
+    if (!mode) {
+      el.classList.add('hidden');
+      if (gameEl) { gameEl.classList.remove('choice-on'); gameEl.dataset.choiceMode = ''; }
+      return;
+    }
+    el.classList.remove('hidden');
+    if (gameEl) { gameEl.classList.add('choice-on'); gameEl.dataset.choiceMode = mode; }
+    el.dataset.mode = mode;
+    $('#cbKicker').textContent = kicker;
+    $('#cbTitle').textContent = title;
+    const subEl = $('#cbSub');
+    if (subEl) { subEl.textContent = sub || ''; subEl.classList.toggle('hidden', !sub); }
+    const wrap = $('#cbBtns');
+    if (wrap) wrap.innerHTML = buttons.map(b => `<button type="button" id="${b.id}" class="cb-btn ${b.cls}" data-cb="${b.act}">${esc(b.label)}</button>`).join('');
   }
 
   function linkCount(p) {
@@ -2183,6 +2482,11 @@
     $('#oppName').textContent = opp.dk === 'N' ? 'ナルト' : 'サスケ';
     $('#myAvatar').src = IMG + me.leader.d.img;
     $('#oppAvatar').src = IMG + opp.leader.d.img;
+    // 自分・相手の手札枚数をカード情報エリア／手札エリアに常時表示（PC・モバイル共通、オンライン同期含む）
+    $$('.hand-num[data-hand="my"]').forEach(el => { el.textContent = me.hand.length; });
+    $$('.hand-num[data-hand="opp"]').forEach(el => { el.textContent = opp.hand.length; });
+    const hcEl = $('#handCount'); if (hcEl) hcEl.textContent = me.hand.length;
+    const ehcEl = $('#expandHandCount'); if (ehcEl) ehcEl.textContent = me.hand.length;
     $('#myLife').textContent = Math.max(0, me.leader.lp);
     $('#oppLife').textContent = Math.max(0, opp.leader.lp);
     buildLifeBar($('#myLifeBar'), me.leader.maxLp, Math.max(0, me.leader.lp));
@@ -2222,10 +2526,10 @@
     let h = '';
     const p = S.players[c.owner];
     if (!isLeader(c) && c.st === S.T && c.zone === 'field') h += '<span class="flag played">登場</span>';
-    if (c.rested) h += '<span class="flag rest">休</span>';
+    if (c.rested) h += '<span class="flag rest">REST</span>';
     if (c.pm || c.dbl) h += `<span class="flag buff">${c.dbl ? '×2' : ''}${c.pm ? '+' + c.pm : ''}</span>`;
     if (c.dm) h += `<span class="flag dmg">DMG+${c.dm}</span>`;
-    if (c.noAtk >= S.T) h += '<span class="flag played" style="top:auto;bottom:-8px;background:#7a879c">アタック不可</span>';
+    if (c.noAtk >= S.T) h += '<span class="flag noatk">アタック不可</span>';
     return h;
   }
   function fieldCardHTML(c, opts) {
@@ -2237,13 +2541,15 @@
     if (S.targetMode && S.targetMode.candidates.includes(c.uid)) {
       cls.push(c.owner === 0 ? 'buffpick' : 'target');
     }
+    if (S.targetMode && S.targetMode.pendingUid === c.uid) cls.push('picked');
     if (S.glow && S.glow.uid === c.uid) cls.push(S.glow.color === 'blue' ? 'glow-blue' : 'glow-purple');
     if (S.hitUid === c.uid) cls.push('hit');
     return `<div class="${cls.join(' ')}" data-uid="${c.uid}" data-zone="${c.zone}">
       <img class="ci" src="${cardImg(c)}" alt="${esc(cname(c))}" draggable="false">
       <div class="bstats">${isLeader(c)
-        ? `<span class="st d"><small>DMG</small><b>${dmgOf(c)}</b></span><span class="st p"><small>POW</small><b>${powOf(c)}</b></span>`
+        ? `<span class="st d"><small>DMG</small><b>${dmgOf(c)}</b></span><span class="st p"><small>POW</small><b>${powOf(c)}</b></span><span class="st h"><small>LIFE</small><b>${Math.max(0, c.lp)}</b></span>`
         : `<span class="st d"><small>DMG</small><b>${dmgOf(c)}</b></span><span class="st p"><small>POW</small><b>${powOf(c)}</b></span><span class="st h"><small>HP</small><b>${hpOf(c)}</b></span>`}</div>
+      <div class="bname" title="${esc(cname(c))}">${esc(cname(c))}</div>
       ${flagHTML(c)}
     </div>`;
   }
@@ -2254,7 +2560,8 @@
       if (!c) return `<div class="char-slot">${pad2(k + 1)}</div>`;
       const usable = S.response && S.response.items.includes(c.uid);
       const mine = p.i === 0;
-      return `<div class="char-slot has"><div class="supcard ${usable ? 'usable' : ''} ${S.selectedUid === c.uid ? 'selected' : ''} ${mine ? 'mine' : ''}" data-uid="${c.uid}" data-zone="sup">
+      const picked = (S.targetMode && S.targetMode.pendingUid === c.uid) || (S.response && S.response.pendingUid === c.uid);
+      return `<div class="char-slot has"><div class="supcard ${usable ? 'usable' : ''} ${picked ? 'picked' : ''} ${S.selectedUid === c.uid ? 'selected' : ''} ${mine ? 'mine' : ''}" data-uid="${c.uid}" data-zone="sup">
         <img src="${IMG}${SUPPORT_IMG.cardBack}" alt="" draggable="false"><span class="supname">${mine ? esc(c.d.name) : '伏せ札'}</span></div></div>`;
     }).join('');
   }
@@ -2268,14 +2575,18 @@
   function renderBoard() {
     const me = S.players[0], opp = S.players[1];
     // decks & entry & trash
-    $('#oppDeckCount').textContent = opp.deck.length;
-    $('#myDeckCount').textContent = me.deck.length;
+    $('#oppDeckCount').textContent = opp.deck.length + '枚';
+    $('#myDeckCount').textContent = me.deck.length + '枚';
+    const oc = $('#oppChakraZoneCount'); if (oc) oc.textContent = chakraAvail(opp) + '/5';
+    const mc = $('#myChakraZoneCount'); if (mc) mc.textContent = chakraAvail(me) + '/5';
+    const os = $('#oppSupCount'); if (os) os.textContent = opp.sup.length + '/5';
+    const ms = $('#mySupCount'); if (ms) ms.textContent = me.sup.length + '/5';
     $('#oppEntry').innerHTML = `<img src="${IMG}${SUPPORT_IMG.entry}" alt="">`;
     $('#oppEntry').className = 'entry-card ' + (opp.usedSummon ? 'used' : '');
     $('#myEntry').innerHTML = `<img src="${IMG}${SUPPORT_IMG.entry}" alt="">`;
     $('#myEntry').className = 'entry-card ' + (me.usedSummon ? 'used' : '');
-    $('#oppTrash').textContent = opp.trash.length ? `×${opp.trash.length}` : '0';
-    $('#myTrash').textContent = me.trash.length ? `×${me.trash.length}` : '0';
+    $('#oppTrash').textContent = `${opp.trash.length}枚`;
+    $('#myTrash').textContent = `${me.trash.length}枚`;
 
     $('#oppChakraRow').innerHTML = chakraRowHTML(opp);
     $('#myChakraRow').innerHTML = chakraRowHTML(me);
@@ -2295,18 +2606,20 @@
       const rot = (i - (n - 1) / 2) * 9;
       fan += `<div class="oh-card" style="transform:rotate(${rot}deg) translateY(${Math.abs(i - (n - 1) / 2) * 2}px)"><img src="${IMG}${SUPPORT_IMG.cardBack}" alt=""></div>`;
     }
-    oh.innerHTML = fan + `<span class="opp-hand-count" id="oppHandCount">×${opp.hand.length}</span>`;
+    oh.innerHTML = fan + `<span class="opp-hand-count" id="oppHandCount">手札 ${opp.hand.length}枚</span>`;
   }
 
   function renderHand() {
     const me = S.players[0];
-    $('#handCount').textContent = me.hand.length;
+    const hcEl = $('#handCount'); if (hcEl) hcEl.textContent = me.hand.length;
+    const ehcEl = $('#expandHandCount'); if (ehcEl) ehcEl.textContent = me.hand.length;
     const el = $('#myHand');
     const canAct = S.active === 0 && S.phase === 'main' && !S.busy && !S.over;
     el.innerHTML = me.hand.map((c, i) => {
       const cls = ['hand-card'];
       if (S.selectedUid === c.uid) cls.push('selected');
       if (S.targetMode && S.targetMode.candidates.includes(c.uid)) cls.push('targetpick');
+      if ((S.targetMode && S.targetMode.pendingUid === c.uid) || (S.response && S.response.pendingUid === c.uid)) cls.push('picked');
       let tag = '';
       if (canAct && S.active === 0) {
         if (c.d.type === 'char' && !me.usedSummon && me.field.length < 5) { cls.push('can-play'); }
@@ -2323,7 +2636,7 @@
     // 拡大表示
     const ex = $('#expandCards');
     if (ex) {
-      ex.innerHTML = me.hand.map(c => `<div class="xcard ${S.selectedUid === c.uid ? 'selected' : ''}" data-uid="${c.uid}" data-zone="hand"><img src="${cardImg(c)}" alt=""><div class="xname">${esc(cname(c))}${c.d.no ? ' <small>' + c.d.no + '</small>' : ''}</div></div>`).join('');
+      ex.innerHTML = me.hand.map(c => `<div class="xcard ${S.selectedUid === c.uid ? 'selected' : ''} ${((S.targetMode && S.targetMode.pendingUid === c.uid) || (S.response && S.response.pendingUid === c.uid)) ? 'picked' : ''}" data-uid="${c.uid}" data-zone="hand"><img src="${cardImg(c)}" alt=""><div class="xname">${esc(cname(c))}${c.d.no ? ' <small>' + c.d.no + '</small>' : ''}</div></div>`).join('');
     }
   }
 
@@ -2421,41 +2734,49 @@
 
     // 1) target mode
     if (S.targetMode) {
-      html += `<div class="ctx-title"><i></i>${esc(S.targetMode.prompt)}</div>`;
-      html += `<p class="ctx-lead">光っているカードをタップして選んでください。</p><div class="act-btns">`;
-      for (const uid of S.targetMode.candidates) {
+      const tm = S.targetMode, pend = tm.pendingUid;
+      html += `<div class="ctx-title"><i></i>${esc(tm.prompt)}${tm.promptStage ? ` <span class="dp-type">${esc(tm.promptStage)}</span>` : ''}</div>`;
+      html += `<p class="ctx-lead">${pend ? '選んだ候補でよければ「確定」、変えるなら「選び直す」を押してください。' : (tm.mandatory ? '光っているカードをタップして選んでください（必須効果：キャンセル不可・選び直しOK）。' : '光っているカードをタップして選んでください。「← 戻る／やめる」で確定前に戻れます。')}</p><div class="act-btns">`;
+      for (const uid of tm.candidates) {
         const c = findCard(uid); if (!c) continue;
-        const lab = S.targetMode.labels && S.targetMode.labels[uid];
-        const lbl = lab ? lab.label : (S.targetMode.label ? S.targetMode.label(c) : cname(c) + (isLeader(c) ? '（リーダー）' : ''));
+        const lab = tm.labels && tm.labels[uid];
+        const lbl = lab ? lab.label : (tm.label ? tm.label(c) : cname(c) + (isLeader(c) ? '（リーダー）' : ''));
         const small = lab ? lab.small : (isLeader(c) ? 'LP ' + Math.max(0, c.lp) : 'DMG ' + dmgOf(c) + ' / POW ' + powOf(c) + ' / HP ' + hpOf(c));
-        html += `<button class="act-btn blue" data-target="${uid}"><span>${esc(lbl)}</span><small>${esc(small)}</small></button>`;
+        html += `<button class="act-btn blue ${pend === uid ? 'picked' : ''}" data-target="${uid}"><span>${pend === uid ? '✓ ' : ''}${esc(lbl)}</span><small>${esc(small)}</small></button>`;
       }
-      if (S.targetMode.optional) html += `<button class="act-btn ghost" data-cancel-target="1">選ばない（やめる）</button>`;
+      if (pend) {
+        html += `<button class="act-btn" data-confirm-target="1"><span>✅ このカードで確定する</span></button>`;
+        html += `<button class="act-btn ghost" data-clear-target="1"><span>← 選び直す</span></button>`;
+      }
+      if (tm.allowBack) html += `<button class="act-btn ghost" data-prev-target="1"><span>↩ ${esc(tm.backLabel || '1つ前の選択に戻る')}</span></button>`;
+      if (tm.cancelable) html += `<button class="act-btn ghost" data-cancel-target="1"><span>← ${esc(pend ? 'やめる' : (tm.cancelLabel || '選ばない（やめる）'))}</span></button>`;
       html += `</div>`;
       el.innerHTML = html; return;
     }
 
     // 2) human response window
     if (S.response && S.response.player === 0) {
+      const pend = S.response.pendingUid;
+      const respBtnsTail = `${pend ? `<button class="act-btn" data-confirm-resp="1"><span>✅ 発動を確定する</span></button><button class="act-btn ghost" data-clear-resp="1"><span>← 選び直す</span></button>` : ''}<button class="act-btn ghost" data-pass="1">見送る（何もしない）</button></div>`;
       if (S.response.viewData) {
         const vd = S.response.viewData;
-        html += `<div class="ctx-title"><i style="background:var(--red)"></i>${esc(vd.title || '応答の番｜サポート')}</div><p class="ctx-lead">${esc(vd.desc || '')}</p><div class="act-btns">`;
+        html += `<div class="ctx-title"><i style="background:var(--red)"></i>${esc(vd.title || '応答の番｜サポート')}</div><p class="ctx-lead">${esc(vd.desc || '')}${pend ? '' : '　発動するサポートを選んでください（選んでから確定できます）。'}</p><div class="act-btns">`;
         for (const ch of (vd.choices || [])) {
-          html += `<button class="act-btn" data-resp="${ch.uid}"><span>${esc(ch.label)}</span><small>${esc(ch.small || '')}</small></button>`;
+          html += `<button class="act-btn ${pend === ch.uid ? 'picked' : ''}" data-resp="${ch.uid}"><span>${pend === ch.uid ? '✓ ' : ''}${esc(ch.label)}</span><small>${esc(ch.small || '')}</small></button>`;
         }
-        html += `<button class="act-btn ghost" data-pass="1">見送る（何もしない）</button></div>`;
+        html += respBtnsTail;
         el.innerHTML = html; return;
       }
       const li = S.response.lastItem;
       const desc = li.kind === 'attack'
         ? `${S.online ? '相手' : 'CPU'}の ${cname(li.attacker)} があなたの ${isLeader(li.target) ? 'リーダー' : cname(li.target)} にアタック（${isLeader(li.target) ? 'ダメージ' + dmgOf(li.attacker) : 'パワー' + powOf(li.attacker)}）。サポートで応答できます。`
         : `相手が「${li.short}」を発動。無効にするサポートはありますか？`;
-      html += `<div class="ctx-title"><i style="background:var(--red)"></i>応答の番｜サポート</div><p class="ctx-lead">${esc(desc)}</p><div class="act-btns">`;
+      html += `<div class="ctx-title"><i style="background:var(--red)"></i>応答の番｜サポート</div><p class="ctx-lead">${esc(desc)}${pend ? '' : '　発動するサポートを選んでください（選んでから確定できます）。'}</p><div class="act-btns">`;
       for (const uid of S.response.items) {
         const c = findCard(uid); if (!c) continue;
-        html += `<button class="act-btn" data-resp="${uid}"><span>発動：${esc(c.d.sup.n)}（${esc(c.d.name)}）</span><small>チャクラ${c.d.sup.c}・${esc(TIMING_LABEL[c.d.sup.t])}／${esc(supportDesc(c))}</small></button>`;
+        html += `<button class="act-btn ${pend === uid ? 'picked' : ''}" data-resp="${uid}"><span>${pend === uid ? '✓ ' : ''}発動：${esc(c.d.sup.n)}（${esc(c.d.name)}）</span><small>チャクラ${c.d.sup.c}・${esc(TIMING_LABEL[c.d.sup.t])}／${esc(supportDesc(c))}</small></button>`;
       }
-      html += `<button class="act-btn ghost" data-pass="1">見送る（何もしない）</button></div>`;
+      html += respBtnsTail;
       el.innerHTML = html; return;
     }
 
@@ -2573,11 +2894,12 @@
       <h3>🎮 基本の操作</h3>
       <ol>
         <li><b>開始時の引き直し</b>：対戦開始直後、最初の手札5枚が表示されます。「5枚引き直す」で5枚まとめて山札に戻してシャッフルし引き直し、「このまま開始する」でそのまま開始します（先攻・後攻とも1回だけ）。</li>
-        <li><b>手札・場のカードをタップ</b>すると、右の詳細パネルにカード情報と「いまできる操作」ボタンが出ます。</li>
-        <li><b>登場</b>：手札のキャラを選び「登場させる」を押すと、登場カードをレストして場に出ます（1ターン1回・5体まで）。</li>
+        <li><b>手札・場のカードをタップ</b>すると、右の詳細パネルにカード情報と「いまできる操作」ボタンが出ます。自分・相手の手札枚数は、左右のプレイヤーカード欄（🖐 手札 N枚）と手札エリア（手札 N枚）でいつでも確認できます。</li>
+        <li><b>選択の取り消し・確定前に戻る</b>：操作や対象を選んだあとは、画面下のバー（スマホは画面下固定）の「← 戻る／やめる／選び直す」で確定前に戻れます。即実行の操作（登場・サポートにセット・発動・回復など）は「✅ 確定する」を押すまで実行されません。対象選択では「選ぶ → ✅ 確定する」で確定、EX登場はコストを全部選び終えるまで何も消費せず、2体目から1体目への選び直しやEX登場自体の取りやめもできます。カードの選択状態は同じカードの再タップ・空白タップ・Esc・「✕ 選択解除」で解除できます。</li>
+        <li><b>登場</b>：手札のキャラを選び「登場させる」→「✅ 確定する」で、登場カードをレストして場に出ます（1ターン1回・5体まで）。</li>
         <li><b>伏せ札（サポート）</b>：忍術を持つキャラは「サポートにセット」で伏せ札にできます。後に「発動」でチャクラを払って忍術を使えます。</li>
-        <li><b>アタック</b>：場のキャラかリーダーを選び「アタック」→ 相手リーダー、またはレスト中の相手キャラをタップ。最初のターンはアタックできません。出したターンは【速攻】がないとアタックできません。</li>
-        <li><b>応答の番</b>：CPUのアタック時に、使えるサポートがあると「応答の番」になります。ボタンか光っている伏せ札をタップして発動。効果はチェーン解決順（最後に発動したものから）で処理されます。</li>
+        <li><b>アタック</b>：場のキャラかリーダーを選び「アタック」→ 相手リーダー、またはレスト中の相手キャラをタップ →「✅ これで確定」。「← アタックをやめる」でアタック前に戻れます。最初のターンはアタックできません。出したターンは【速攻】がないとアタックできません。</li>
+        <li><b>応答の番</b>：CPUのアタック時に、使えるサポートがあると「応答の番」になります。光っている伏せ札かボタンを選び、「✅ 発動を確定」で発動（または盤面ポップアップの「⚡ 発動」を押して確定）。「← 選び直す」「見送る」も選べます。効果はチェーン解決順（最後に発動したものから）で処理されます。</li>
         <li><b>アタックの解決</b>：リーダーならDMG分LPを減らす。キャラならパワーがHP以上でKO。届かなければ何も起きません。</li>
         <li><b>チャクラと回復</b>：チャクラは使うと裏向き（オレンジの裏）になり自然には戻りません。第2ターン以降、リーダーを選んで「回復」するとリーダーをレストして全チャクラが表向きになります。</li>
         <li><b>EXキャラ</b>：条件を満たすキャラをトラッシュに置くと、手札からEX登場できます。</li>
@@ -2676,6 +2998,7 @@
 
   function showHome() {
     if (NCNet && matchState === 'searching') { try { NCNet.cancel(); } catch (e) { /* ignore */ } }
+    clearAllChoiceUI();
     closeMatchOverlay();
     leaveOnline();
     if (S) { S.over = true; abortMulliganPrompts(); }
@@ -2813,47 +3136,81 @@
       const popPick = e.target.closest('[data-pop-pick]');
       if (popPick && S && S.response) {
         const uid = +popPick.dataset.popPick;
-        if (S.response.items.includes(uid)) { popupPickUid = uid; SFX.select(); S.selectedUid = uid; render(); }
+        if (S.response.items.includes(uid)) { popupPickUid = uid; S.response.pendingUid = uid; SFX.select(); S.selectedUid = uid; render(); }
         return;
       }
       const popAct = e.target.closest('#bpActivate');
       if (popAct && S) { popupActivate(+popAct.dataset.popUid); return; }
       const popPass = e.target.closest('#bpPass');
-      if (popPass && S && S.response) { SFX.click(); S.response.resolve(null); return; }
+      if (popPass && S && S.response) { SFX.click(); if (S.response) S.response.pendingUid = null; S.response.resolve(null); return; }
       const popInspect = e.target.closest('#bpInspect');
       if (popInspect && S) {
         const uid = +popInspect.dataset.popUid;
         if (!isNaN(uid)) { S.selectedUid = uid; SFX.select(); render(); const cp = $('#contextPanel'); if (cp) cp.scrollTop = 0; }
         return;
       }
+      // 選択・確認バー（戻る / やめる / 選び直す / 確定）
+      const cbEl = e.target.closest('[data-cb]');
+      if (cbEl && S) {
+        const act = cbEl.dataset.cb;
+        if (act === 'confirm-target') confirmTargetPick();
+        else if (act === 'clear-target') clearTargetPick();
+        else if (act === 'prev-target') prevTargetPick();
+        else if (act === 'cancel-target') cancelTargetPick();
+        else if (act === 'confirm-response') confirmResponsePick();
+        else if (act === 'clear-response') clearResponsePick();
+        else if (act === 'pass-response') { if (S.response) { S.response.pendingUid = null; SFX.click(); S.response.resolve(null); } }
+        else if (act === 'confirm-action') confirmStagedAction();
+        else if (act === 'cancel-action') cancelStagedAction();
+        else if (act === 'deselect') deselectCard();
+        return;
+      }
       const actEl = e.target.closest('[data-act]');
       if (actEl && S) {
         const a = currentActions[+actEl.dataset.act];
-        if (a) { SFX.click(); a.run(); }
+        if (a) handleActionClick(a);
         return;
       }
       const targetEl = e.target.closest('[data-target]');
       if (targetEl && S && S.targetMode) {
-        const c = findCard(+targetEl.dataset.target); SFX.click();
-        if (c) S.targetMode.resolve(c);
+        pickTargetCandidate(+targetEl.dataset.target);
         return;
       }
+      const confirmTargetEl = e.target.closest('[data-confirm-target]');
+      if (confirmTargetEl && S && S.targetMode) { confirmTargetPick(); return; }
+      const clearTargetEl = e.target.closest('[data-clear-target]');
+      if (clearTargetEl && S && S.targetMode) { clearTargetPick(); return; }
+      const prevTargetEl = e.target.closest('[data-prev-target]');
+      if (prevTargetEl && S && S.targetMode) { prevTargetPick(); return; }
       const cancelEl = e.target.closest('[data-cancel-target]');
-      if (cancelEl && S && S.targetMode) { S.targetMode.resolve(null); return; }
+      if (cancelEl && S && S.targetMode) { cancelTargetPick(); return; }
       const respEl = e.target.closest('[data-resp]');
       if (respEl && S && S.response) {
-        const c = findCard(+respEl.dataset.resp); SFX.click();
-        if (c) S.response.resolve(c);
+        armResponse(+respEl.dataset.resp);
         return;
       }
+      const confirmRespEl = e.target.closest('[data-confirm-resp]');
+      if (confirmRespEl && S && S.response) { confirmResponsePick(); return; }
+      const clearRespEl = e.target.closest('[data-clear-resp]');
+      if (clearRespEl && S && S.response) { clearResponsePick(); return; }
       const passEl = e.target.closest('[data-pass]');
-      if (passEl && S && S.response) { SFX.click(); S.response.resolve(null); return; }
+      if (passEl && S && S.response) { SFX.click(); if (S.response) S.response.pendingUid = null; S.response.resolve(null); return; }
       // card click
       const uidEl = e.target.closest('[data-uid]');
       if (uidEl && S) {
         // ignore clicks inside modal/expand handled separately
         handleCardClick(+uidEl.dataset.uid);
         return;
+      }
+      // 空白クリックで選択解除（盤面のカード・ボタン以外）
+      if (S && !S.over && !S.targetMode && !S.response) {
+        const t = e.target;
+        const onBlankBoard = t.closest('#boardStage') && !t.closest('.board-popup, button, [data-uid], [data-act], [data-cb]');
+        const onBlankGame = t === $('#game') || t === $('#boardStage') || t.classList && (t.classList.contains('board3d') || t.classList.contains('board') || t.classList.contains('battle-area') || t.classList.contains('half'));
+        if (onBlankBoard || onBlankGame) {
+          if (stagedAction) { stagedAction = null; render(); }
+          else if (S.selectedUid != null) deselectCard();
+        }
       }
     });
 
@@ -2862,7 +3219,10 @@
       if (e.key === 'Escape') {
         if (!$('#expandBackdrop').classList.contains('hidden')) $('#expandBackdrop').classList.add('hidden');
         else if (!$('#modalBackdrop').classList.contains('hidden')) closeModal();
-        else if (S && S.targetMode && S.targetMode.optional) S.targetMode.resolve(null);
+        else if (S && S.targetMode) backTargetOrCancel();
+        else if (stagedAction) cancelStagedAction();
+        else if (S && S.response && S.response.player === 0 && S.response.pendingUid) clearResponsePick();
+        else if (S && S.selectedUid != null) deselectCard();
       }
     });
     window.addEventListener('resize', () => { if (S) requestAnimationFrame(() => { renderArrows(); renderRipples(); positionBoardPopup(); }); });
@@ -2886,6 +3246,12 @@
   window.__NC = {
     getState: () => S,
     getConfig: () => config,
+    getUI: () => ({
+      staged: stagedAction ? { uid: stagedAction.uid, label: stagedAction.label } : null,
+      targetPending: S && S.targetMode ? S.targetMode.pendingUid : null,
+      responsePending: S && S.response ? S.response.pendingUid : null
+    }),
+    deselect: deselectCard,
     getMatchState: () => matchState,
     start: startGame,
     chooseMulligan,
