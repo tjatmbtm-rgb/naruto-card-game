@@ -153,7 +153,7 @@ def open_pair(browser, url='', errors=None):
     views = []
     pages = []
     for _ in range(2):
-        ctx = browser.new_context(viewport={'width': 1440, 'height': 900})
+        ctx = browser.new_context(viewport={'width': 1440, 'height': 900}, locale='ja-JP')
         page = ctx.new_page()
         if errors is not None:
             page.on('console', lambda m, e=errors, pg=page: e.append(('console', m.type, m.text)))
@@ -167,7 +167,7 @@ def open_pair(browser, url='', errors=None):
 
 def run_all(browser, results, errors):
         # ============ TEST 1: matchmaking cancel ============
-        ctx = browser.new_context(viewport={'width': 1440, 'height': 900})
+        ctx = browser.new_context(viewport={'width': 1440, 'height': 900}, locale='ja-JP')
         pg = ctx.new_page()
         pg.goto(BASE + '/', wait_until='networkidle')
         pg.click('#modeSeg button[data-mode="online"]')
@@ -492,7 +492,7 @@ def run_all(browser, results, errors):
         v3[0].close(); v3[1].close()
 
         # ============ TEST 4: CPU mode regression ============
-        ctx = browser.new_context(viewport={'width': 1440, 'height': 900})
+        ctx = browser.new_context(viewport={'width': 1440, 'height': 900}, locale='ja-JP')
         c = ctx.new_page()
         cerr = []
         c.on('pageerror', lambda e: cerr.append(str(e)))

@@ -139,7 +139,7 @@ def handle_mulligan_keep(page):
 
 
 def open_cpu_game(browser, viewport):
-    ctx = browser.new_context(viewport=viewport)
+    ctx = browser.new_context(viewport=viewport, locale='ja-JP')
     pg = ctx.new_page()
     errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))

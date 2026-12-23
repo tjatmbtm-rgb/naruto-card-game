@@ -64,7 +64,7 @@ def main():
         with sync_playwright() as p:
             b = p.chromium.launch()
             try:
-                ctx = b.new_context(viewport={'width': 1440, 'height': 900})
+                ctx = b.new_context(viewport={'width': 1440, 'height': 900}, locale='ja-JP')
                 pg = ctx.new_page()
                 pg.on('pageerror', lambda e: errs.append(str(e)))
                 pg.goto(BASE + '/', wait_until='networkidle')
@@ -195,7 +195,7 @@ def main():
                 pg.wait_for_timeout(400)
                 pg.screenshot(path=os.path.join(ROOT, 'tests', 'screenshots', '10_home_desktop.png'))
                 # モバイル幅のホーム画面確認
-                ctx2 = b.new_context(viewport={'width': 390, 'height': 844})
+                ctx2 = b.new_context(viewport={'width': 390, 'height': 844}, locale='ja-JP')
                 pm = ctx2.new_page()
                 pm.goto(BASE + '/', wait_until='networkidle')
                 pm.click('#modeSeg button[data-mode="online"]')

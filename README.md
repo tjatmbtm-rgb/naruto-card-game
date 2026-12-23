@@ -68,6 +68,8 @@ NARUTOカードゲームの海外体験会デモデッキ2種（ナルト赤デ�
 index.html            … ホーム画面・対戦画面・マッチング待機画面・モーダル
 css/style.css         … レイアウト（3Dパース盤面・サイドバー・レスポンシブ）
 js/data.js            … カード22種のデータ・デッキ構成・ルール文
+js/i18n-data.js       … 多言語（日本語 / English / 简体中文 / 繁體中文）の翻訳データ（UI・カード22種・ルール）
+js/i18n.js            … i18nエンジン（言語自動判定・localStorage保存・言語タブ・メッセージ記述子）
 js/audio.js           … 効果音＆BGMエンジン（sounds/*.mp3 を初回操作時に先読みして Web Audio で再生・マスターにコンプレッサー・未ロード時は簡易合成フォールバック。BGMは対戦画面のみループ＋フェードイン/アウト、独立ON/OFF・音量保存、読込失敗でも静かにスキップ）
 sounds/*.mp3          … 和風×忍術TCGの専用効果音 17種（click / select / draw / popup / ripple / summon / attack / hit / ko / support / cutin / resolve / heal / turn / error / win / lose）
 sounds/bgm-battle.mp3 … 対戦中用のオリジナル和風忍術バトルBGM（約1分44秒・112kbps・ループ向け・-16.4 LUFS）
@@ -78,6 +80,7 @@ server/local_server.py … ローカル検証用サーバー（Python標準ラ�
 server/worker.js      … Cloudflare Workers + Durable Objects 用サーバー（無料枠向け）
 wrangler.toml         … 上記Workerのデプロイ設定（ゲーム本体も同じWorkerから配信）
 tests/e2e_online.py   … 2ブラウザ実対戦のE2Eテスト（Playwright）
+tests/i18n_check.py   … 4言語の切り替え・表示・レイアウト・異言語オンライン対戦の検証（Playwright）
 tests/cpu_smoke.py    … CPU対戦の回帰テスト（Playwright）
 tests/back_flow.py    … 選択→戻る→別の手を選ぶ／確定前キャンセル／手札枚数表示／PC・モバイル盤面検証（Playwright）
 tests/screenshots/    … E2Eで撮影した2画面同期の確認スクリーンショット

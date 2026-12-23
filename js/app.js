@@ -6,7 +6,15 @@
   'use strict';
 
   const NC = window.NC;
-  const { CARDS, DECKS, IMG, TIMING_LABEL, TYPE_LABEL, SFX, SUPPORT_IMG, rulesText } = NC;
+  const I = window.NCI;
+  const T = (k, p, o) => I.t(k, p, o);
+  const M = (k, p) => I.m(k, p);
+  const F = (v, o) => I.fmt(v, o || (S && S.online ? { flip: S.online === 'guest', online: true } : {}));
+  const WM = pi => ({ W: pi });
+  const CM = c => (c && c.d ? { C: c.d.id, ex: c.d.exName ? 1 : 0 } : { C: c });
+  const SM = c => ({ S: (c && c.d ? c.d.id : c) });
+  const FQ = (v) => I.fmt(v);
+  const { CARDS, DECKS, IMG, SFX, SUPPORT_IMG } = NC;
 
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -99,9 +107,12 @@
   const hpOf = c => c.d.hp;
   const isEX = c => c.d.type === 'ex';
   const isLeader = c => c.d.type === 'leader';
-  const cname = c => c.d.exName || c.d.name;
+  const cname = c => I.cardName(c.d || c);
   const cardImg = c => IMG + c.d.img;
-  const pn = p => p.i === 0 ? 'あなた' : ((S && S.online) ? '相手' : 'CPU');
+  const pn = p => I.whoWord(p.i, { online: !!(S && S.online) });
+  const wh = pi => I.whoWord(pi, { online: !!(S && S.online) });
+  const turnMain = pi => ({ k: pi === 0 ? 'status.yourTurn' : 'status.oppTurn', a: pi === 0 ? 'status.oppTurn' : 'status.yourTurn', p: null });
+  const pairMsg = (k, a) => ({ k, a, p: null });
   const isHumanControlled = pi => !!(S && (S.online === 'host' || (S.players[pi] && S.players[pi].human)));
   const chakraAvail = p => p.chakra.filter(Boolean).length;
   function spendChakra(p, n) { for (let i = p.chakra.length - 1; i >= 0 && n > 0; i--) { if (p.chakra[i]) { p.chakra[i] = false; n--; } } }
@@ -116,9 +127,9 @@
     S.log.push({ t: text, cls: cls || '' });
     if (S.log.length > 300) S.log.shift();
   }
-  function toast(msg, priv) {
+  function toast(msg, priv, opts) {
     const el = $('#toast'); if (!el) return;
-    el.textContent = msg; el.classList.add('show');
+    el.textContent = F(msg, opts); el.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 1500);
     if (S && S.online === 'host' && !priv) S.toastState = { seq: (S.toastState ? S.toastState.seq : 0) + 1, text: msg };
   }
@@ -144,7 +155,7 @@
      ============================================================ */
   function newPlayer(i, dk, human, isSecond, rand) {
     const p = {
-      i, dk, human, name: human ? 'あなた' : 'CPU',
+      i, dk, human, name: human ? I.t('player.you') : I.t('player.cpu'),
       leader: null, deck: [], hand: [], field: [], sup: [], trash: [],
       chakra: [true, true, true, true, true], turnNo: 0,
       usedSummon: false, usedIno: false, usedLeaderMain: false, lock: -1
@@ -164,7 +175,7 @@
       chain: [], resolving: null, response: null, targetMode: null, busy: true,
       selectedUid: null, banner: null, arrows: [], glow: null, hitUid: null, log: [], ripples: [],
       firstPlayer: 0, stats: { summons: 0, attacks: 0, supports: 0 },
-      ui: { main: 'あなたの番', sub: 'メイン', cls: '' }, pause: false,
+      ui: { main: M('status.yourTurn'), sub: M('status.main'), cls: '' }, pause: false,
       online: null, seed: null
     }, extra || {});
   }
@@ -225,7 +236,7 @@
   }
   function renderMulligan() {
     const bd = $('#mulliganBackdrop'); if (!bd) return;
-    let show = false, decided = false, online = false, starting = false, title = '最初の手札（5枚）';
+    let show = false, decided = false, online = false, starting = false;
     if (S && !S.over) {
       if (S.online === 'guest') {
         online = true;
@@ -235,14 +246,12 @@
           if (m.id != null && m.id !== guestMulliganId) { guestMulliganId = m.id; guestMulliganSent = false; }
           starting = !!m.starting;
           decided = !!(guestMulliganSent || m.id == null);
-          title = '最初の手札（5枚）｜オンライン対戦';
         }
       } else if (S.phase === 'mulligan' && S.mulligan) {
         online = !!S.online;
         show = true;
         starting = !!S.mulligan.starting;
         decided = !!S.mulligan.decided[0];
-        if (online) title = '最初の手札（5枚）｜オンライン対戦';
       }
     }
     bd.classList.toggle('hidden', !show);
@@ -250,14 +259,14 @@
     const hand = (S.players[0] && S.players[0].hand) || [];
     const hEl = $('#mulliganHand');
     if (hEl) hEl.innerHTML = hand.map(c => `<div class="m-card"><img src="${cardImg(c)}" alt="${esc(cname(c))}" draggable="false"><span>${esc(cname(c))}</span></div>`).join('');
-    const tr = $('#mulliganTitle'); if (tr) tr.textContent = title.replace('（5枚）', `（${hand.length}枚）`);
+    const tr = $('#mulliganTitle'); if (tr) tr.textContent = T(online ? 'mulligan.titleOnline' : 'mulligan.title', { n: hand.length });
     const tx = $('#mulliganText');
-    if (tx) tx.textContent = (decided && starting) ? '手札を確認しています…' : (decided ? '選択しました。相手の準備ができたら対戦開始です。' : '先攻・後攻とも1回だけ、5枚まとめて山札に戻してシャッフルし、引き直せます。');
+    if (tx) tx.textContent = (decided && starting) ? T('mulligan.checking') : (decided ? T('mulligan.chosen') : T('mulligan.text'));
     const rb = $('#mulliganRedraw'), kb = $('#mulliganKeep');
     if (rb) rb.disabled = decided;
     if (kb) kb.disabled = decided;
     const st = $('#mulliganStatus');
-    if (st) st.textContent = decided ? (starting ? '対戦を開始します…' : '選択を送信しました。相手の選択を待っています…') : `手札 ${hand.length}枚`;
+    if (st) st.textContent = decided ? (starting ? T('mulligan.starting') : T('mulligan.sent')) : T('mulligan.handStatus', { n: hand.length });
   }
   async function beginMulliganOffline() {
     const st = S;
@@ -266,10 +275,10 @@
     S.mulligan.decided[1] = true; S.mulligan.redraw[1] = cpuRedraw;
     const humanRedraw = await promptMulligan(0);
     if (S !== st || !S || S.over) return;
-    if (humanRedraw) { performMulligan(p0); log('あなた：手札5枚を引き直した'); }
-    else log('あなた：手札をキープ');
-    if (cpuRedraw) { performMulligan(p1); log('CPU：手札5枚を引き直した'); }
-    else log('CPU：手札をキープ');
+    if (humanRedraw) { performMulligan(p0); log(T('log.redraw', { who: wh(0) })); }
+    else log(T('log.keep', { who: wh(0) }));
+    if (cpuRedraw) { performMulligan(p1); log(T('log.redraw', { who: wh(1) })); }
+    else log(T('log.keep', { who: wh(1) }));
     S.mulligan.starting = true;
     render();
     await wait(350);
@@ -283,14 +292,14 @@
     const [hostRedraw, guestRedraw] = await Promise.all([hostP, guestP]);
     if (S !== st || !S || S.over) return;
     const p0 = S.players[0], p1 = S.players[1];
-    if (hostRedraw) { performMulligan(p0); log('あなた：手札5枚を引き直した'); }
-    else log('あなた：手札をキープ');
-    if (guestRedraw) { performMulligan(p1); log('相手：手札5枚を引き直した'); }
-    else log('相手：手札をキープ');
+    if (hostRedraw) { performMulligan(p0); log(T('log.redraw', { who: wh(0) })); }
+    else log(T('log.keep', { who: wh(0) }));
+    if (guestRedraw) { performMulligan(p1); log(T('log.redraw', { who: wh(1) })); }
+    else log(T('log.keep', { who: wh(1) }));
     S.mulligan.decided[0] = true; S.mulligan.decided[1] = true; S.mulligan.starting = true;
     S.remotePrompt = null;
     stopOppWatchdog();
-    setStatus(st.firstPlayer === 0 ? 'あなたの番' : '相手の番', 'メイン', '');
+    setStatus(turnMain(st.firstPlayer), M('status.main'), '');
     render(); broadcastNow();
     await wait(350);
     if (S !== st || !S || S.over) return;
@@ -320,10 +329,10 @@
     dealHands(p0, p1);
     showGameScreen();
     updateNetBadge();
-    log('対戦開始！ あなた：' + DECKS[p0.dk].name + ' ／ CPU：' + DECKS[p1.dk].name + ' ／ ' + (humanFirst ? 'あなたが先攻' : 'CPUが先攻'));
+    log(T('log.startCpu', { d0: I.deck(p0.dk, 'name'), d1: I.deck(p1.dk, 'name'), first: T(humanFirst ? 'log.firstYou' : 'log.firstCpu') }));
     S.phase = 'mulligan'; S.busy = true;
     S.mulligan = { decided: [false, false], redraw: [false, false], waiting: null, resolve: null };
-    setStatus('手札の引き直し', '1回だけ引き直せます', '');
+    setStatus(M('status.mulligan'), M('status.mulliganSub'), '');
     render();
     beginMulliganOffline();
   }
@@ -353,33 +362,33 @@
     dealHands(p0, p1);
     showGameScreen();
     updateNetBadge();
-    log('対戦開始！ あなた：' + DECKS[p0.dk].name + ' ／ 相手：' + DECKS[p1.dk].name + ' ／ ' + (hostFirst ? 'あなたが先攻' : '相手が先攻') + ' ／ シード ' + seed);
+    log(T('log.startOnline', { d0: I.deck(p0.dk, 'name'), d1: I.deck(p1.dk, 'name'), first: T(hostFirst ? 'log.firstYou' : 'log.firstOpp'), seed }));
     S.phase = 'mulligan'; S.busy = true;
     S.mulligan = { decided: [false, false], redraw: [false, false], waiting: null, resolve: null };
-    setStatus('手札の引き直し', hostFirst ? 'あなたが先攻' : '相手が先攻', '');
+    setStatus(M('status.mulligan'), hostFirst ? pairMsg('status.yourTurn', 'status.oppTurn') : pairMsg('status.oppTurn', 'status.yourTurn'), '');
     render();
     startOnlineMulligan();
   }
 
   function drawCards(p, n, silent) {
     for (let k = 0; k < n; k++) {
-      if (!p.deck.length) { if (!silent) { loseGame(p, '山札が尽きた'); return; } else continue; }
+      if (!p.deck.length) { if (!silent) { loseGame(p, T('log.deckEmpty')); return; } else continue; }
       const c = p.deck.shift(); c.zone = 'hand'; p.hand.push(c);
-      if (!silent) { log(`${pn(p)}はカードを1枚ドロー（残り山札 ${p.deck.length}）`); SFX.draw(); }
+      if (!silent) { log(T('log.drawOne', { who: pn(p), deck: p.deck.length })); SFX.draw(); }
     }
   }
 
   function checkWin() {
     if (!S || S.over) return true;
     for (const p of S.players) {
-      if (p.leader.lp <= 0) { loseGame(p, 'リーダーのLPが0になった'); return true; }
+      if (p.leader.lp <= 0) { loseGame(p, T('log.lpZero')); return true; }
     }
     return S.over;
   }
   function loseGame(loser, reason) {
     if (!S || S.over) return;
     S.over = true; S.winner = 1 - loser.i; S.phase = 'over';
-    log(`${pn(loser)}の負け（${reason}）／ ${pn(S.players[S.winner])}の勝ち！`, 'big');
+    log(T('log.loseWin', { loser: pn(loser), reason, winner: pn(S.players[S.winner]) }), 'big');
     SFX[S.winner === 0 ? 'win' : 'lose']();
     render();
     const st = S;
@@ -401,8 +410,8 @@
     S.acting = false;
     S.phase = 'main'; S.targetMode = null; S.response = null; S.chain = []; S.arrows = []; S.resolving = null; S.banner = null;
     S.glow = null; S.hitUid = null;
-    setStatus(p.i === 0 ? 'あなたの番' : '相手の番', 'メイン', '');
-    log(`── TURN ${S.T}：${pn(p)}のターン（リフレッシュ）`);
+    setStatus(turnMain(p.i), M('status.main'), '');
+    log(T('log.turnStart', { n: S.T, who: pn(p) }));
     SFX.turn();
     drawCards(p, S.T === 1 ? 1 : 2);
     if (checkWin()) return;
@@ -423,7 +432,7 @@
     S.phase = 'main';
     S.acting = false; // 直前のターン終了処理（runMainAction）のロックを解放
     S.remote = { pi, done: null, active: true };
-    setStatus('相手の番', 'メイン', '');
+    setStatus(turnMain(pi), M('status.main'), '');
     render();
     broadcastNow();
     startOppWatchdog('guest_turn');
@@ -441,15 +450,14 @@
     for (const p of S.players) {
       for (const c of [p.leader, ...p.field]) { c.pm = 0; c.dm = 0; c.rush = false; c.dbl = false; c.imm = false; }
     }
-    log('エンドフェイズ：一時効果の終了・HP全回復');
-    setStatus(S.active === 0 ? 'あなたの番' : '相手の番', 'エンド', '');
+    log(T('log.endPhase'));
+    setStatus(turnMain(S.active), M('status.end'), '');
     render();
     await wait(380);
     if (S.over) return;
     await beginTurn(1 - S.active);
   }
   function setStatus(main, sub, cls) { if (S) S.ui = { main, sub, cls: cls || '' }; }
-
   /* ============================================================
      CORE ACTIONS (shared by human & CPU)
      ============================================================ */
@@ -462,21 +470,21 @@
   }
 
   function revealTop(card) {
-    toast(`公開：${cname(card)}`);
+    toast(M('toast.reveal', { card: CM(card) }));
   }
 
   async function doSummon(pi, card, reason) {
     const p = S.players[pi];
-    if (p.field.length >= 5) { takeCard(p, card); card.zone = 'trash'; p.trash.push(card); log(`場がいっぱいで ${cname(card)} は登場できない`); render(); return; }
+    if (p.field.length >= 5) { takeCard(p, card); card.zone = 'trash'; p.trash.push(card); log(T('log.fieldFullSummon', { card: cname(card) })); render(); return; }
     if (card.zone !== 'limbo') takeCard(p, card);
     resetCard(card); if (reason && reason.negate) card.neg = true; card.zone = 'field'; card.st = S.T;
     p.field.push(card);
     S.stats.summons++;
     S.glow = { uid: card.uid, color: 'blue' };
-    const rl = reason && reason.label ? reason.label : '登場';
-    log(`${pn(p)}：${cname(card)}を登場（${rl}）`);
+    const rl = reason && reason.label ? FQ(reason.label) : T('log.summonReasonDefault');
+    log(T('log.summon', { who: pn(p), card: cname(card), reason: rl }));
     SFX.summon();
-    S.banner = { badge: '', badgeClass: '', kicker: '登場', title: `${pn(p)}：${cname(card)}`, desc: (reason && reason.text) || 'キャラクターが登場しました', thumbId: card.id, chain: null };
+    S.banner = { badge: '', badgeClass: '', kicker: M('banner.summonKicker'), title: M('banner.summonTitle', { who: WM(p.i), card: CM(card) }), desc: (reason && reason.text) || M('banner.summonDesc'), thumbId: card.id, chain: null, kind: 'summon', cutin: false };
     render();
     pulseTarget(card.uid, 'blue');
     await wait(650);
@@ -492,7 +500,7 @@
     if (i >= 0) p.field.splice(i, 1);
     cardToTrash(p, c);
     S.hitUid = c.uid; SFX.ko();
-    log(`${pn(p)}の ${cname(c)} がKO`);
+    log(T('log.ko', { who: pn(p), card: cname(c) }));
   }
   function cardToTrash(p, c) { resetCard(c); c.zone = 'trash'; p.trash.push(c); }
   function bounceCard(c) {
@@ -506,20 +514,20 @@
     const pi = p.i;
     if (card.id === 'bunta') {
       const cands = p.trash.filter(c => c.d.type === 'char' && !isEX(c) && ['うずまきナルト', '自来也', '波風ミナト'].includes(c.d.name));
-      if (!cands.length) log('→ トラッシュに対象がいない');
-      else if (p.field.length >= 5) log('→ 場がいっぱいで、トラッシュから登場できない');
+      if (!cands.length) log(T('log.noTargetTrash'));
+      else if (p.field.length >= 5) log(T('log.fieldFullTrash'));
       else {
-        const pick = await chooseTarget(p, 'ガマブン太：トラッシュから登場させるカード（EX以外のナルト・自来也・ミナト）', cands, { optional: false, cpuPick: cs => cs.slice().sort((a, b) => powOf(b) - powOf(a))[0] });
-        if (pick) { p.trash.splice(p.trash.indexOf(pick), 1); await doSummon(pi, pick, { label: 'ガマブン太の効果', text: 'トラッシュから登場' }); }
-        else log('→ トラッシュに対象がいない');
+        const pick = await chooseTarget(p, M('prompt.bunta'), cands, { optional: false, cpuPick: cs => cs.slice().sort((a, b) => powOf(b) - powOf(a))[0] });
+        if (pick) { p.trash.splice(p.trash.indexOf(pick), 1); await doSummon(pi, pick, { label: M('log.summonReasonBunta'), text: M('log.summonReasonTrash') }); }
+        else log(T('log.noTargetTrash'));
       }
     }
     if (card.id === 'manda') {
-      if (!p.deck.length) { log('デッキが空で公開できない'); return; }
+      if (!p.deck.length) { log(T('log.deckEmptyReveal')); return; }
       const top = p.deck[0];
-      log(`${pn(p)}：マンダの登場時、デッキの一番上を公開 →「${cname(top)}」`); revealTop(top);
-      if (top.d.type === 'char') { p.deck.shift(); await doSummon(pi, top, { label: 'マンダの効果', text: 'デッキの上から登場' }); }
-      else log('→ EX以外のキャラではなかった');
+      log(T('log.mandaReveal', { who: pn(p), card: cname(top) })); revealTop(top);
+      if (top.d.type === 'char') { p.deck.shift(); await doSummon(pi, top, { label: M('log.summonReasonManda'), text: M('log.summonReasonDeckTop') }); }
+      else log(T('log.notExChar'));
     }
     if (card.id === 'exnaruto') {
       const fromDeck = p.deck.filter(c => c.d.type === 'char' && c.d.name === 'うずまきナルト');
@@ -527,34 +535,34 @@
       let pick = null;
       if (p.human) {
         const opts = []; if (fromDeck.length) opts.push(fromDeck[0]); if (fromTrash.length) opts.push(fromTrash[0]);
-        if (opts.length) pick = await chooseTarget(p, 'EXナルト：デッキかトラッシュから「うずまきナルト」を1枚まで登場（効果は無効）', opts, { optional: true, label: c => (c.zone === 'deck' ? 'デッキから：' : 'トラッシュから：') + cname(c) });
+        if (opts.length) pick = await chooseTarget(p, M('prompt.exNaruto'), opts, { optional: true, label: c => (c.zone === 'deck' ? M('prompt.exNarutoFromDeck', { card: CM(c) }) : M('prompt.exNarutoFromTrash', { card: CM(c) })) });
       } else { pick = fromTrash[0] || fromDeck[0] || null; }
       if (pick) {
         const z = p.deck.includes(pick) ? 'deck' : 'trash';
         p[z].splice(p[z].indexOf(pick), 1); if (z === 'deck') shuffle(p.deck);
-        await doSummon(pi, pick, { label: 'EXナルトの効果（効果無効）', text: '効果を無効にして登場', negate: true });
-      } else log('→ デッキ・トラッシュに対象なし');
+        await doSummon(pi, pick, { label: M('log.summonReasonExNaruto'), text: M('log.summonReasonNegated'), negate: true });
+      } else log(T('log.exNarutoNoTarget'));
     }
     if (card.id === 'exsasuke') {
       const opp = S.players[1 - pi];
       const cands = [opp.leader, ...opp.field];
-      const pick = await chooseTarget(p, 'EXサスケ：アタック不可にする相手のリーダーかキャラを1体選ぶ（次の相手ターン終了時まで）', cands, { optional: false, cpuPick: cs => cpuPickExSasukeTarget(pi, cs) });
+      const pick = await chooseTarget(p, M('prompt.exSasuke'), cands, { optional: false, cpuPick: cs => cpuPickExSasukeTarget(pi, cs) });
       if (pick) {
         pick.noAtk = (S.active === pick.owner) ? S.T + 2 : S.T + 1;
-        log(`→ ${cname(pick)} は次の相手ターン終了までアタックできない`); toast(`${cname(pick)} アタック不可`);
+        log(T('log.exSasukeNoAtk', { card: cname(pick) })); toast(M('toast.noAtk', { card: CM(pick) }));
       }
       render(); await wait(400);
     }
     if (card.id === 'itachi') {
       const list = [S.players[0].leader, S.players[1].leader, ...allFieldChars()];
-      const pick = await chooseTarget(p, 'うちはイタチ：アタック不可にするカードを選ぶ（デッキの一番上を公開）', list, { optional: false, cpuPick: cs => cs.slice().sort((a, b) => (b.owner === 0 ? 1 : 0) - (a.owner === 0 ? 1 : 0) || scoreFor(1 - pi, b) - scoreFor(1 - pi, a))[0] });
-      if (!p.deck.length) { log('デッキが空で公開できない'); return; }
+      const pick = await chooseTarget(p, M('prompt.itachi'), list, { optional: false, cpuPick: cs => cs.slice().sort((a, b) => (b.owner === 0 ? 1 : 0) - (a.owner === 0 ? 1 : 0) || scoreFor(1 - pi, b) - scoreFor(1 - pi, a))[0] });
+      if (!p.deck.length) { log(T('log.deckEmptyReveal')); return; }
       const top = p.deck[0];
-      log(`${pn(p)}：うちはイタチの登場時、デッキの一番上を公開 →「${cname(top)}」`); revealTop(top);
+      log(T('log.itachiReveal', { who: pn(p), card: cname(top) })); revealTop(top);
       if (pick && top.d.tags && top.d.tags.includes('うちは一族')) {
         pick.noAtk = (S.active === pick.owner) ? S.T + 2 : S.T + 1;
-        log(`→ うちは一族！ ${cname(pick)} は次のターン中アタックできない`); toast(`うちは一族！ ${cname(pick)} アタック不可`);
-      } else log('→ うちは一族ではなかった');
+        log(T('log.itachiNoAtk', { card: cname(pick) })); toast(M('toast.itachiNoAtk', { card: CM(pick) }));
+      } else log(T('log.itachiNotUchiha'));
       render(); await wait(400);
     }
     checkWin();
@@ -602,28 +610,17 @@
   }
 
   function supportDesc(card) {
-    const m = {
-      shikamaru: 'このカードを登場させ、そのアタックを止める。',
-      choji: 'このカードを登場させ、選んだキャラのパワーをこのターン中2倍にする。',
-      naruto: 'キャラすべてをKOする。',
-      hinata: 'EX以外のキャラ1枚を選び、KOする。',
-      kakashi: 'サポートの発動を無効にする。その後、自分のライフを1減らす。',
-      jiraiya: 'レスト状態のキャラを2枚まで選び、KOする。',
-      sasuke: 'キャラすべてをKOする。',
-      karin: 'このカードを登場させ、ライフを2得る。',
-      suigetsu: 'このカードを登場させ、選んだキャラはこのターン中、相手のサポート効果を受けない。',
-      shisui: 'サポートの発動を無効にする。その後、次の自分のターン終了まで自分はチャクラを表にできない。',
-      orochimaru: 'レスト状態のキャラを2枚まで選び、KOする。',
-      sakura: 'キャラ1枚を選び、持ち主の手札に戻す。'
-    };
-    return m[card.id] || '';
+    return M('supdesc.' + card.id);
+  }
+  function supportDescText(card) {
+    return FQ(supportDesc(card));
   }
 
   function mkSupportItem(pi, card, ctx, n) {
     const sup = card.d.sup;
     return {
       n, kind: 'support', player: pi, card, ctx: ctx || null,
-      title: `${pn(S.players[pi])}の${card.d.name}「${sup.n}」`, short: sup.n, desc: supportDesc(card),
+      title: M('item.supportTitle', { who: WM(pi), card: CM(card), sup: SM(card) }), short: SM(card), desc: supportDesc(card),
       thumbId: card.id, negated: false, stopped: false
     };
   }
@@ -641,27 +638,33 @@
       n: it.n, label: it.short, active: cur === it, negated: !!it.negated,
       done: !!(S.resolving && it.n > cur.n), kind: it.kind
     }));
-    let kicker = '効果を処理中';
+    let kicker = M('fx.processing');
     let desc = cur.desc;
-    if (S.resolving) kicker = `解決中 ${S.resolving.index} / ${S.resolving.total}`;
+    let cutin = false, resolving = false;
+    if (S.resolving) { kicker = M('banner.resolving', { i: S.resolving.index, total: S.resolving.total }); resolving = true; }
     else if (S.response || (S.remotePrompt && S.remotePrompt.kind === 'response')) {
       const rp = S.response ? S.response.player : 1;
-      const who = rp === 0 ? 'あなた' : (S.online ? '相手' : 'CPU');
-      kicker = `${who}のカットイン`;
+      kicker = M('banner.whoCutin', { who: WM(rp) });
+      cutin = true;
       if (cur.kind === 'attack') {
-        desc = `${pn(S.players[1 - cur.player])}の${isLeader(cur.target) ? 'リーダー' : cname(cur.target)}へのアタック。` + (rp === 0 ? 'サポートで割り込めます' : '応答待ちです…');
+        const base = isLeader(cur.target)
+          ? M('banner.attackDescLeader', { who: WM(cur.target.owner) })
+          : M('banner.attackDescChar', { who: WM(cur.target.owner), card: CM(cur.target) });
+        desc = M('banner.combined', { base, hint: rp === 0 ? M('banner.hintRespond') : M('banner.hintWaiting') });
       } else {
-        desc = `${pn(S.players[cur.player])}が「${cur.short}」を発動。` + (rp === 0 ? '無効にするサポートで割り込めます' : '応答待ちです…');
+        const base = M('banner.supportDesc', { who: WM(cur.player), sup: cur.short });
+        desc = M('banner.combined', { base, hint: rp === 0 ? M('banner.hintNegate') : M('banner.hintWaiting') });
       }
     } else {
       const last = S.chain[S.chain.length - 1];
-      const who = last.player === 0 ? 'あなた' : (S.online ? '相手' : 'CPU');
-      kicker = last.kind === 'attack' ? `${who}のアタック` : `${who}のカットイン`;
+      kicker = M(last.kind === 'attack' ? 'banner.whoAttack' : 'banner.whoCutin', { who: WM(last.player) });
+      cutin = true;
     }
     S.banner = {
       badge: cur.n, badgeClass: cur.kind === 'attack' ? 'attack' : '', kicker, title: cur.title, desc,
       thumbId: cur.thumbId || (cur.card && cur.card.id), chain: chainPills,
-      kind: cur.kind, cutin: /カットイン|アタック/.test(kicker), responding: (!!S.response || !!(S.remotePrompt && S.remotePrompt.kind === 'response')) && !S.resolving
+      kind: cur.kind, cutin, resolving,
+      responding: (!!S.response || !!(S.remotePrompt && S.remotePrompt.kind === 'response')) && !S.resolving
     };
   }
 
@@ -674,7 +677,7 @@
     S.chain.push(item);
     S.phase = 'attack';
     SFX.support(); toast(`${sup.n}！`);
-    log(`${pn(p)}：チェーン「${sup.n}」（${card.d.name}／チャクラ${sup.c}）`);
+    log(T('log.chainSupport', { who: pn(p), sup: FQ(sup ? SM(card) : SM(card)), card: cname(card), c: sup.c }));
     // カットイン演出＋盤面の波紋
     emitCutin(cutinDataForSupport(pi, card));
     showChainBanner(); render();
@@ -693,13 +696,13 @@
       if (S.over) break;
       const item = chain[k];
       S.resolving = { index: total - k, total, item };
-      setStatus('解決中', '自動で進みます', 'resolving');
+      setStatus(M('status.resolving'), M('status.auto'), 'resolving');
       showChainBanner(); render();
       await wait(1150);
       if (S.over) break;
       if (item.negated) {
-        log(`→「${item.short}」は無効になった（効果なし）`);
-        toast(`${item.short} は無効`);
+        log(T('log.negated', { short: FQ(item.short) }));
+        toast(M('toast.negated', { short: item.short }));
         if (item.kind === 'support' && item.card && item.card.zone === 'limbo') { item.card.zone = 'trash'; S.players[item.card.owner].trash.push(item.card); }
         await wait(450); continue;
       }
@@ -719,26 +722,26 @@
     const attacker = item.attacker, target = item.target;
     const def = S.players[1 - attacker.owner];
     S.arrows = [];
-    if (item.stopped) { log('→ アタックは止められた'); toast('アタック停止'); render(); await wait(350); return; }
+    if (item.stopped) { log(T('log.attackStopped')); toast(M('toast.attackStopped')); render(); await wait(350); return; }
     const attackerAlive = isLeader(attacker) ? attacker.zone === 'leader' : attacker.zone === 'field';
-    if (!attackerAlive) { log('→ アタックしたカードがいない'); render(); await wait(300); return; }
+    if (!attackerAlive) { log(T('log.attackerGone')); render(); await wait(300); return; }
     if (isLeader(target)) {
       const dmg = dmgOf(attacker);
       def.leader.lp = Math.max(0, def.leader.lp - dmg);
       SFX.hit(); S.hitUid = def.leader.uid; S.glow = { uid: def.leader.uid, color: 'purple' }; pulseTarget(def.leader.uid, 'red');
-      log(`→ ${pn(def)}のリーダーに ${dmg} ダメージ（残りLP ${def.leader.lp}）`, 'big');
-      toast(`リーダーに ${dmg} ダメージ！`);
+      log(T('log.leaderDamage', { who: pn(def), dmg, lp: def.leader.lp }), 'big');
+      toast(M('toast.leaderDmg', { dmg }));
       render(); await wait(700);
       S.hitUid = null; S.glow = null;
     } else {
-      if (target.zone !== 'field') { log('→ 対象はいなくなった'); render(); await wait(250); return; }
+      if (target.zone !== 'field') { log(T('log.targetGone')); render(); await wait(250); return; }
       if (powOf(attacker) >= hpOf(target)) {
-        log(`→ パワー${powOf(attacker)} が HP${hpOf(target)} 以上！`);
+        log(T('log.powOverHp', { pow: powOf(attacker), hp: hpOf(target) }));
         pulseTarget(target.uid, 'red');
         koCard(target); render(); await wait(500);
       } else {
-        log(`→ パワー${powOf(attacker)} は HP${hpOf(target)} に届かず`);
-        toast(`届かず（POW ${powOf(attacker)} ＜ HP ${hpOf(target)}）`);
+        log(T('log.powBelowHp', { pow: powOf(attacker), hp: hpOf(target) }));
+        toast(M('toast.notEnough', { pow: powOf(attacker), hp: hpOf(target) }));
         render(); await wait(400);
       }
     }
@@ -749,46 +752,46 @@
     const pi = item.player, p = S.players[pi], card = item.card, sup = card.d.sup;
     const ctx = item.ctx;
     let summoned = false;
-    const summonSelf = async () => { await doSummon(pi, card, { label: sup.n, text: 'サポートから登場' }); summoned = true; };
+    const summonSelf = async () => { await doSummon(pi, card, { label: SM(card), text: M('log.summonReasonSupport') }); summoned = true; };
     const fromUid = 'fxThumb';
     const arrowTo = (target, n) => { S.arrows = [{ fromUid, toUid: target.uid, nFrom: String(item.n), nTo: '' }]; S.glow = { uid: target.uid, color: 'purple' }; pulseTarget(target.uid, 'purple'); };
 
     switch (card.id) {
       case 'shikamaru':
-        if (ctx) { ctx.stopped = true; log('→ アタックを止めた'); toast('影真似の術！ アタック停止'); }
+        if (ctx) { ctx.stopped = true; log(T('log.attackStoppedShikamaru')); toast(M('toast.attackStoppedShikamaru')); }
         await summonSelf(); break;
       case 'choji': {
         const cands = allFieldChars().filter(c => !protectedFrom(c, pi));
-        const pick = await chooseTarget(p, '倍化の術：パワーを2倍にするキャラを選ぶ', cands, { optional: false, cpuPick: cs => cpuPickOwn(pi, cs) });
-        if (pick) { pick.dbl = true; log(`→ ${cname(pick)} のパワーが2倍（${powOf(pick)}）`); toast(`${cname(pick)} POW×2`); }
+        const pick = await chooseTarget(p, M('prompt.choji'), cands, { optional: false, cpuPick: cs => cpuPickOwn(pi, cs) });
+        if (pick) { pick.dbl = true; log(T('log.chojiDbl', { card: cname(pick), pow: powOf(pick) })); toast(M('toast.chojiDbl', { card: CM(pick) })); }
         await summonSelf(); break;
       }
       case 'suigetsu': {
         const cands = allFieldChars();
-        const pick = await chooseTarget(p, '水化の術：相手のサポート効果を受けなくするキャラを選ぶ', cands, { optional: false, cpuPick: cs => cpuPickOwn(pi, cs) });
-        if (pick) { pick.imm = true; log(`→ ${cname(pick)} はこのターン、相手のサポート効果を受けない`); toast(`${cname(pick)} サポート耐性`); }
+        const pick = await chooseTarget(p, M('prompt.suigetsu'), cands, { optional: false, cpuPick: cs => cpuPickOwn(pi, cs) });
+        if (pick) { pick.imm = true; log(T('log.suigetsuImm', { card: cname(pick) })); toast(M('toast.suigetsuImm', { card: CM(pick) })); }
         await summonSelf(); break;
       }
       case 'karin':
         p.leader.lp = Math.min(p.leader.maxLp + 10, p.leader.lp + 2); SFX.heal();
-        log(`→ ${pn(p)}のライフ+2（LP ${p.leader.lp}）`); toast('LIFE +2');
+        log(T('log.lifePlus2', { who: pn(p), lp: p.leader.lp })); toast(M('toast.lifePlus2'));
         await summonSelf(); break;
       case 'naruto': case 'sasuke': {
         const cands = allFieldChars().filter(c => !protectedFrom(c, pi));
-        log(`→ キャラすべてをKO（${cands.length}枚）`); toast(`${sup.n}！！`); SFX.attack();
+        log(T('log.koAll', { n: cands.length })); toast(M('toast.supBang', { sup: SM(card) })); SFX.attack();
         for (const c of cands) koCard(c);
         render(); await wait(650); break;
       }
       case 'hinata': {
         const cands = allFieldChars().filter(c => !isEX(c) && !protectedFrom(c, pi));
-        const pick = await chooseTarget(p, '八卦空掌：KOするキャラ（EX以外）を選ぶ', cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
+        const pick = await chooseTarget(p, M('prompt.hinata'), cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
         if (pick) { arrowTo(pick, item.n); render(); await wait(350); koCard(pick); render(); await wait(450); }
         break;
       }
       case 'jiraiya': case 'orochimaru': {
         for (let i = 0; i < 2; i++) {
           const cands = allFieldChars().filter(c => c.rested && !protectedFrom(c, pi) && c.zone === 'field');
-          const pick = await chooseTarget(p, `${sup.n}：KOするレスト中のキャラ（${i + 1}枚目・2枚まで）`, cands, { optional: true, cpuPick: cs => cpuPickEnemy(pi, cs) });
+          const pick = await chooseTarget(p, M('prompt.jiraiyaOro', { sup: SM(card), i: i + 1 }), cands, { optional: true, cpuPick: cs => cpuPickEnemy(pi, cs) });
           if (!pick) break;
           arrowTo(pick, item.n); render(); await wait(300);
           koCard(pick); render(); await wait(350);
@@ -797,24 +800,24 @@
       }
       case 'kakashi': {
         const prev = findPrevItem(idx);
-        if (prev) { prev.negated = true; log(`→「${prev.short}」を無効化`); toast(`雷切！「${prev.short}」無効`); }
+        if (prev) { prev.negated = true; log(T('log.kakashiNull', { short: FQ(prev.short) })); toast(M('toast.kakashiNull', { short: prev.short })); }
         p.leader.lp = Math.max(0, p.leader.lp - 1); SFX.hit();
-        log(`→ ${pn(p)}のライフ-1（LP ${p.leader.lp}）`); render(); await wait(550);
+        log(T('log.lifeMinus1', { who: pn(p), lp: p.leader.lp })); render(); await wait(550);
         break;
       }
       case 'shisui': {
         const prev = findPrevItem(idx);
-        if (prev) { prev.negated = true; log(`→「${prev.short}」を無効化`); toast(`別天神！「${prev.short}」無効`); }
+        if (prev) { prev.negated = true; log(T('log.kakashiNull', { short: FQ(prev.short) })); toast(M('toast.shisuiNull', { short: prev.short })); }
         p.lock = (S.active === pi) ? S.T + 2 : S.T + 1;
-        log(`→ ${pn(p)}は次の自分のターン終了までチャクラを表向きにできない`); render(); await wait(550);
+        log(T('log.shisuiLock', { who: pn(p) })); render(); await wait(550);
         break;
       }
       case 'sakura': {
         const cands = allFieldChars().filter(c => !protectedFrom(c, pi));
-        const pick = await chooseTarget(p, 'しゃーんなろー!!：手札に戻すキャラを選ぶ', cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
+        const pick = await chooseTarget(p, M('prompt.sakura'), cands, { optional: false, cpuPick: cs => cpuPickEnemy(pi, cs) });
         if (pick) {
           arrowTo(pick, item.n); S.glow = { uid: pick.uid, color: 'purple' }; render(); await wait(450);
-          bounceCard(pick); log(`→ ${cname(pick)} を持ち主の手札に戻した`); toast(`${cname(pick)} を手札へ`); SFX.support();
+          bounceCard(pick); log(T('log.bounce', { card: cname(pick) })); toast(M('toast.sakuraBounce', { card: CM(pick) })); SFX.support();
           render(); await wait(450);
         }
         break;
@@ -836,12 +839,12 @@
     S.glow = { uid: target.uid, color: 'purple' };
     const item = {
       n: 1, kind: 'attack', player: pi, card: attacker, attacker, target,
-      title: `${pn(p)}の${cname(attacker)}の攻撃`, short: `${cname(attacker)}の攻撃`,
-      desc: `${pn(opp)}の${isLeader(target) ? 'リーダー' : cname(target)}にアタック`, stopped: false, negated: false, thumbId: attacker.id
+      title: M('item.attackTitle', { who: WM(pi), card: CM(attacker) }), short: M('item.attackShort', { card: CM(attacker) }),
+      desc: isLeader(target) ? M('item.attackDescLeader', { who: WM(opp.i) }) : M('item.attackDescChar', { card: CM(target) }), stopped: false, negated: false, thumbId: attacker.id
     };
     S.chain = [item]; S.phase = 'attack';
     SFX.attack();
-    log(`${pn(p)}：${cname(attacker)} が ${isLeader(target) ? 'リーダー' : cname(target)} にアタック`);
+    log(T('log.attackDeclare', { who: pn(p), card: cname(attacker), target: isLeader(target) ? T('noun.leader') : cname(target) }));
     emitCutin(cutinDataForAttack(pi, attacker, target));
     showChainBanner(); render();
     pulseTarget(target.uid, 'purple');
@@ -874,19 +877,19 @@
     S.chain = []; S.arrows = []; S.resolving = null; S.banner = null; S.glow = null; S.response = null;
     if (!S.over) {
       S.phase = 'main';
-      if (S.active === 1) setStatus('相手の番', S.online ? 'メイン' : '自動で進みます', S.online ? '' : 'cpu');
+      if (S.active === 1) setStatus(turnMain(1), S.online ? M('status.main') : M('status.auto'), S.online ? '' : 'cpu');
     }
     render();
   }
 
   async function jugoTrigger(p) {
-    if (!p.deck.length) { log('デッキが空で公開できない'); return; }
+    if (!p.deck.length) { log(T('log.deckEmptyReveal')); return; }
     const top = p.deck[0];
-    log(`${pn(p)}：重吾のアタック時、デッキの一番上を公開 →「${cname(top)}」`); revealTop(top);
+    log(T('log.jugoReveal', { who: pn(p), card: cname(top) })); revealTop(top);
     if (top.d.type === 'char' && (top.d.name === 'うちはサスケ' || (top.d.tags && top.d.tags.includes('鷹')))) {
       p.deck.shift();
-      await doSummon(p.i, top, { label: '重吾の効果', text: 'デッキの上から登場' });
-    } else log('→ 条件に合わずそのまま');
+      await doSummon(p.i, top, { label: M('log.summonReasonJugo'), text: M('log.summonReasonDeckTop') });
+    } else log(T('log.jugoFail'));
   }
 
   function promptResponse(pi, usable, lastItem) {
@@ -898,7 +901,7 @@
         resolve: card => { S.response = null; render(); resolve(card || null); }
       };
       S.phase = 'response';
-      setStatus('応答の番', 'サポート', 'response');
+      setStatus(M('status.respondMain'), M('status.response'), 'response');
       S.glow = null;
       showChainBanner(); render();
     });
@@ -914,7 +917,7 @@
         resolve: card => { S.remotePrompt = null; stopOppWatchdog(); render(); resolve(card || null); }
       };
       S.phase = 'response';
-      setStatus('相手の応答待ち', 'サポート', 'response');
+      setStatus(pairMsg('status.oppRespWait', 'status.respondMain'), M('status.response'), 'response');
       S.glow = null;
       showChainBanner();
       render(); broadcastNow();
@@ -945,16 +948,19 @@
     return new Promise(resolve => {
       const id = ++promptSeq;
       const cancelable = opts.cancelable != null ? opts.cancelable : (opts.optional !== false);
+      const cancelLabel = opts.cancelLabel || (opts.optional === false ? M('cancel.cannot') : M('cancel.none'));
+      const backLabel = opts.backLabel || M('back.label');
       S.remotePrompt = {
-        id, kind: 'target', prompt, optional: opts.optional !== false,
+        id, kind: 'target', prompt, promptText: FQ(prompt), optional: opts.optional !== false,
         cancelable, mandatory: !cancelable,
-        cancelLabel: opts.cancelLabel || (opts.optional === false ? 'キャンセル不可' : '選ばない（やめる）'),
-        allowBack: !!opts.allowBack, backLabel: opts.backLabel || '1つ前の選択に戻る',
+        cancelLabel, cancelLabelText: FQ(cancelLabel),
+        allowBack: !!opts.allowBack, backLabel, backLabelText: FQ(backLabel),
+        promptStage: opts.promptStage || '',
         candidates: candidates.map(c => c.uid),
         candInfo: candidates.map(c => ({
           uid: c.uid,
-          label: opts.label ? opts.label(c) : cname(c) + (isLeader(c) ? '（リーダー）' : ''),
-          small: isLeader(c) ? `LP ${Math.max(0, c.lp)}` : `DMG ${dmgOf(c)} / POW ${powOf(c)} / HP ${hpOf(c)}`
+          label: opts.label ? opts.label(c) : (isLeader(c) ? M('card.leaderLabel', { card: CM(c) }) : CM(c)),
+          small: isLeader(c) ? M('target.smallLeader', { lp: Math.max(0, c.lp) }) : M('target.smallChar', { dmg: dmgOf(c), pow: powOf(c), hp: hpOf(c) })
         })),
         resolve: card => { S.remotePrompt = null; stopOppWatchdog(); render(); resolve(card || null); }
       };
@@ -987,10 +993,10 @@
   }
 
   async function payEX(p, ex, picks) {
-    for (const c of picks) { const i = p.field.indexOf(c); if (i >= 0) p.field.splice(i, 1); cardToTrash(p, c); log(`${pn(p)}：${cname(c)} をトラッシュに置いた`); }
+    for (const c of picks) { const i = p.field.indexOf(c); if (i >= 0) p.field.splice(i, 1); cardToTrash(p, c); log(T('log.payEX', { who: pn(p), card: cname(c) })); }
     takeCard(p, ex);
     SFX.resolve();
-    await doSummon(p.i, ex, { label: 'EX登場', text: ex.d.ex.cond });
+    await doSummon(p.i, ex, { label: M('log.summonReasonEx'), text: { EXC: ex.d.id } });
   }
 
   async function exAction(pi, ex) {
@@ -999,13 +1005,13 @@
     // 2段目からは1段目へ戻って選び直せる／途中でEX登場自体をやめられる。
     const steps = [];
     if (ex.id === 'bunta' || ex.id === 'exnaruto') {
-      steps.push({ prompt: `トラッシュに置く：パワー10以上のキャラ（${ex.d.ex.cond}）`, cands: () => exSacrificeCandidates(p, ex) });
+      steps.push({ prompt: M('prompt.exStepPow10', { cond: { EXC: ex.d.id } }), cands: () => exSacrificeCandidates(p, ex) });
     }
     if (ex.id === 'exsasuke') {
-      steps.push({ prompt: 'トラッシュに置く：「鷹」のキャラ', cands: () => exSacrificeCandidates(p, ex) });
+      steps.push({ prompt: M('prompt.exStepTaka'), cands: () => exSacrificeCandidates(p, ex) });
     }
     if (ex.id === 'exnaruto' || ex.id === 'exsasuke' || ex.id === 'manda') {
-      steps.push({ prompt: `トラッシュに置く：キャラ1枚（${ex.d.ex.cond}）`, cands: prev => p.field.filter(c => !prev.includes(c)) });
+      steps.push({ prompt: M('prompt.exStepChar', { cond: { EXC: ex.d.id } }), cands: prev => p.field.filter(c => !prev.includes(c)) });
     }
     const picks = [];
     let si = 0;
@@ -1015,12 +1021,12 @@
       const cands = st.cands(picks);
       if (!cands.length) {
         if (pi === 0) S.selectedUid = ex.uid;
-        toast('コストにできるキャラがいません');
+        toast(M('toast.exNoCost'));
         return;
       }
       const pick = await chooseTarget(p, st.prompt, cands, {
-        optional: true, cancelable: true, cancelLabel: 'EX登場をやめる',
-        allowBack: si > 0, backLabel: '1つ前の選択に戻る（選び直す）',
+        optional: true, cancelable: true, cancelLabel: M('cancel.ex'),
+        allowBack: si > 0, backLabel: M('back.labelReselect'),
         promptStage: steps.length > 1 ? `${si + 1}/${steps.length}` : '',
         cpuPick: cs => cs.slice().sort((x, y) => scoreFor(pi, x) - scoreFor(pi, y))[0]
       });
@@ -1031,7 +1037,7 @@
       if (!pick) {
         // まだコストを払っていないので、そのままEX登場をやめて元の選択状態へ戻せる
         if (pi === 0) S.selectedUid = ex.uid;
-        toast('EX登場をやめました');
+        toast(M('toast.exCancel'));
         return;
       }
       picks.push(pick);
@@ -1064,10 +1070,17 @@
   function getGuestActions(c) {
     if (!c || !S || !S.view || S.view.mode !== 'main' || !S.view.offer) return [];
     const acts = (S.view.offer.actions || []).filter(a => a.uid === c.uid);
-    return acts.map(a => ({
-      label: a.label, small: a.small || '', cls: a.cls || '', direct: !!a.direct,
-      run: () => sendGuestAction(c.uid, a.label, a.small || '')
-    }));
+    const local = getActionsFor(0, c);
+    return acts.map(a => {
+      const la = local.find(x => x.id === a.id);
+      return {
+        id: a.id,
+        label: la ? la.label : FQ(a.label || ''),
+        small: la ? la.small : FQ(a.small || ''),
+        cls: a.cls || '', direct: !!a.direct,
+        run: () => sendGuestAction(c.uid, a.id)
+      };
+    });
   }
   function getActions(c) {
     if (S && S.online === 'guest') return getGuestActions(c);
@@ -1082,23 +1095,26 @@
     else if (S.online === 'host') { if (!(S.remote && S.remote.active) || S.acting) return out; }
     else return out; // CPU は getActionsFor を使わない
     const p = S.players[pi];
+    const supLabel = c.d.sup ? I.supName(c.d) : '';
+    const timing = c.d.sup ? I.timing(c.d.sup.t) : '';
+    const cond = c.d.type === 'ex' ? I.exCond(c.d) : '';
     if (c.zone === 'hand') {
-      if (c.d.type === 'char' && !p.usedSummon && p.field.length < 5) out.push({ label: '登場させる（登場カードをレスト）', small: `DMG ${c.d.dmg} / POW ${c.d.pow} / HP ${c.d.hp}`, cls: '', run: () => summonAction(pi, c) });
-      if (c.d.sup && p.sup.length < 5) out.push({ label: `サポートにセット（忍術：${c.d.sup.n}）`, small: `チャクラ${c.d.sup.c}・${TIMING_LABEL[c.d.sup.t]}`, cls: 'blue', run: () => setSupportAction(pi, c) });
-      if (c.d.type === 'ex' && canEX(p, c).ok) out.push({ label: `EX登場（${c.d.ex.cond}）`, small: '条件を満たすキャラをトラッシュへ', cls: 'blue', direct: true, run: () => exMainAction(pi, c) });
+      if (c.d.type === 'char' && !p.usedSummon && p.field.length < 5) out.push({ id: 'summon', label: T('act.summon'), small: T('act.summonSmall', { dmg: c.d.dmg, pow: c.d.pow, hp: c.d.hp }), cls: '', run: () => summonAction(pi, c) });
+      if (c.d.sup && p.sup.length < 5) out.push({ id: 'support', label: T('act.setSupport', { sup: supLabel }), small: T('act.setSupportSmall', { c: c.d.sup.c, timing }), cls: 'blue', run: () => setSupportAction(pi, c) });
+      if (c.d.type === 'ex' && canEX(p, c).ok) out.push({ id: 'ex', label: T('act.ex', { cond }), small: T('act.exSmall'), cls: 'blue', direct: true, run: () => exMainAction(pi, c) });
     }
     if (c.zone === 'sup' && c.owner === pi) {
-      if (canActivateSupport(pi, c, null)) out.push({ label: `発動：${c.d.sup.n}（チャクラ${c.d.sup.c}）`, small: supportDesc(c), cls: '', run: () => activateSupportAction(pi, c) });
+      if (canActivateSupport(pi, c, null)) out.push({ id: 'activate', label: T('act.activate', { sup: supLabel, c: c.d.sup.c }), small: I.fmt(supportDesc(c)), cls: '', run: () => activateSupportAction(pi, c) });
     }
     if (c.zone === 'field' && c.owner === pi) {
-      if (canAttack(c)) out.push({ label: 'アタック', small: `POW ${powOf(c)} / DMG ${dmgOf(c)}`, cls: '', direct: true, run: () => attackAction(pi, c) });
-      if (c.id === 'ino' && inoReady(p)) out.push({ label: '起動：猪鹿蝶（3人に速攻・パワー+5・ダメージ+1）', small: 'ターン1回', cls: 'blue', run: () => inoAction(pi) });
+      if (canAttack(c)) out.push({ id: 'attack', label: T('act.attack'), small: T('act.attackSmall', { pow: powOf(c), dmg: dmgOf(c) }), cls: '', direct: true, run: () => attackAction(pi, c) });
+      if (c.id === 'ino' && inoReady(p)) out.push({ id: 'ino', label: T('act.ino'), small: T('act.turnOnce'), cls: 'blue', run: () => inoAction(pi) });
     }
     if (c.zone === 'leader' && c.owner === pi) {
-      if (canAttack(c)) out.push({ label: 'リーダーでアタック', small: `DMG ${dmgOf(c)} / POW ${powOf(c)}`, cls: '', direct: true, run: () => attackAction(pi, c) });
-      if (p.dk === 'N' && chakraAvail(p) >= 1 && p.field.length > 0) out.push({ label: '起動：チャクラ1枚でキャラのパワー+3', small: 'このターン中', cls: 'blue', direct: true, run: () => leaderBuffAction(pi) });
-      if (p.dk === 'S' && !p.usedLeaderMain && p.deck.length && p.hand.length) out.push({ label: '起動：1枚引いて、手札1枚をデッキの上へ', small: 'ターン1回', cls: 'blue', direct: true, run: () => sasukeDrawAction(pi) });
-      if (canRecover(p)) out.push({ label: '回復：リーダーをレストしてチャクラを全部表に', small: '第2ターン以降', cls: 'blue', run: () => recoverAction(pi) });
+      if (canAttack(c)) out.push({ id: 'leaderAttack', label: T('act.leaderAttack'), small: T('act.leaderAttackSmall', { dmg: dmgOf(c), pow: powOf(c) }), cls: '', direct: true, run: () => attackAction(pi, c) });
+      if (p.dk === 'N' && chakraAvail(p) >= 1 && p.field.length > 0) out.push({ id: 'leaderBuff', label: T('act.leaderBuff'), small: T('act.thisTurn'), cls: 'blue', direct: true, run: () => leaderBuffAction(pi) });
+      if (p.dk === 'S' && !p.usedLeaderMain && p.deck.length && p.hand.length) out.push({ id: 'sasukeDraw', label: T('act.sasukeDraw'), small: T('act.turnOnce'), cls: 'blue', direct: true, run: () => sasukeDrawAction(pi) });
+      if (canRecover(p)) out.push({ id: 'recover', label: T('act.recover'), small: T('act.fromTurn2'), cls: 'blue', run: () => recoverAction(pi) });
     }
     return out;
   }
@@ -1113,11 +1129,11 @@
     S.acting = true;
     S.targetMode = null; S.banner = null; S.selectedUid = null;
     render();
-    try { await fn(); } catch (e) { console.error(e); log('エラー：' + (e && e.message)); }
+    try { await fn(); } catch (e) { console.error(e); log(T('log.error', { msg: e && e.message })); }
     S.acting = false;
     if (S && !S.over && S.active === pi && S.phase === 'main') {
-      if (pi === 0) { S.busy = false; setStatus('あなたの番', 'メイン', ''); }
-      else setStatus('相手の番', 'メイン', '');
+      if (pi === 0) { S.busy = false; setStatus(turnMain(0), M('status.main'), ''); }
+      else setStatus(turnMain(1), M('status.main'), '');
     }
     render();
     if (S && S.online === 'host') broadcastNow();
@@ -1134,15 +1150,15 @@
       const p = S.players[pi];
       p.usedSummon = true; S.selectedUid = null;
       takeCard(p, card);
-      await doSummon(pi, card, { label: '登場カード', text: '登場カードをレストして登場' });
+      await doSummon(pi, card, { label: M('log.summonReasonDefault'), text: M('log.summonReasonEntry') });
     });
   }
   function setSupportAction(pi, card) {
     return runMainAction(pi, async () => {
       const p = S.players[pi];
       takeCard(p, card); card.zone = 'sup'; p.sup.push(card);
-      SFX.click(); toast(`サポートにセット：${card.d.sup.n}`, S.online === 'host' && pi === 0);
-      log(`${pn(p)}：サポートを1枚セット（${card.d.name}「${card.d.sup.n}」）`);
+      SFX.click(); toast(M('toast.setSupport', { sup: SM(card) }), S.online === 'host' && pi === 0);
+      log(T('log.setSupport', { who: pn(p), card: cname(card), sup: I.supName(card.d) }));
       S.selectedUid = card.uid; render();
       await wait(200);
     });
@@ -1156,14 +1172,14 @@
   function applyIno(p) {
     p.usedIno = true;
     p.field.filter(c => ['ino', 'shikamaru', 'choji'].includes(c.id)).forEach(c => { c.rush = true; c.pm += 5; c.dm += 1; });
-    SFX.support(); toast('猪鹿蝶！ 速攻・POW+5・DMG+1');
-    log(`${pn(p)}：いの・シカマル・チョウジが【速攻】とパワー+5／ダメージ+1を得た`);
+    SFX.support(); toast(M('toast.ino'));
+    log(T('log.inoEffect', { who: pn(p) }));
   }
   function recoverAction(pi) {
     return runMainAction(pi, async () => {
       const p = S.players[pi];
-      p.leader.rested = true; flipChakra(p); SFX.heal(); toast('チャクラ全回復！');
-      log(`${pn(p)}：リーダーをレストしてチャクラをすべて表向きにした（5/5）`);
+      p.leader.rested = true; flipChakra(p); SFX.heal(); toast(M('toast.chakraFull'));
+      log(T('log.recover', { who: pn(p) }));
       render(); await wait(450);
     });
   }
@@ -1175,8 +1191,8 @@
       p.usedLeaderMain = true;
       drawCards(p, 1);
       if (S.over) return;
-      const card = await chooseTarget(p, 'デッキの上に置く手札を1枚選ぶ（やめると起動前に戻ります）', p.hand, {
-        optional: true, cancelable: true, cancelLabel: 'ドロー起動をやめる（元に戻す）',
+      const card = await chooseTarget(p, M('prompt.sasukeDraw'), p.hand, {
+        optional: true, cancelable: true, cancelLabel: M('cancel.draw'),
         cpuPick: cs => cs.slice().sort((a, b) => (a.d.pow + (a.d.sup ? 3 : 0)) - (b.d.pow + (b.d.sup ? 3 : 0)))[0]
       });
       if (!card) {
@@ -1184,13 +1200,13 @@
         const di = p.hand.indexOf(drawn);
         if (di >= 0) p.hand.splice(di, 1);
         p.deck.unshift(drawn); p.usedLeaderMain = false;
-        log(`${pn(p)}：ドロー起動をやめた（元に戻した）`);
+        log(T('log.drawCancel', { who: pn(p) }));
         if (pi === 0) S.selectedUid = p.leader.uid;
         render(); await wait(200);
         return;
       }
       p.hand.splice(p.hand.indexOf(card), 1); card.zone = 'deck'; p.deck.unshift(card);
-      log(`${pn(p)}：1枚引き、${cname(card)}をデッキの上に置いた`); toast('デッキの上に戻した');
+      log(T('log.sasukeDraw', { who: pn(p), card: cname(card) })); toast(M('toast.deckTop'));
       render(); await wait(250);
     });
   }
@@ -1198,11 +1214,11 @@
     return runMainAction(pi, async () => {
       const p = S.players[pi];
       if (chakraAvail(p) < 1) return;
-      const pick = await chooseTarget(p, 'リーダー：チャクラ1枚を裏向きにして、パワー+3するキャラを選ぶ', allFieldChars(), {
-        optional: true, cancelable: true, cancelLabel: 'リーダー効果をやめる',
+      const pick = await chooseTarget(p, M('prompt.leaderBuff'), allFieldChars(), {
+        optional: true, cancelable: true, cancelLabel: M('cancel.leaderBuff'),
         cpuPick: cs => cpuPickOwn(pi, cs)
       });
-      if (pick) { spendChakra(p, 1); pick.pm += 3; SFX.support(); log(`${pn(p)}：リーダーの効果で ${cname(pick)} のパワー+3（${powOf(pick)}）`); toast(`${cname(pick)} POW+3`); }
+      if (pick) { spendChakra(p, 1); pick.pm += 3; SFX.support(); log(T('log.leaderBuff', { who: pn(p), card: cname(pick), pow: powOf(pick) })); toast(M('toast.leaderBuff', { card: CM(pick) })); }
       else if (pi === 0) S.selectedUid = p.leader.uid;
       render();
     });
@@ -1214,13 +1230,13 @@
     return runMainAction(pi, async () => {
       const opp = S.players[1 - pi];
       const cands = [opp.leader, ...opp.field.filter(c => c.rested)];
-      const pick = await chooseTarget(S.players[pi], `${cname(card)} のアタック先を選ぶ（相手リーダーか、レスト中の相手キャラ）`, cands, {
-        optional: true, cancelable: true, cancelLabel: 'アタックをやめる',
+      const pick = await chooseTarget(S.players[pi], M('prompt.attackTarget', { card: CM(card) }), cands, {
+        optional: true, cancelable: true, cancelLabel: M('cancel.attack'),
         cpuPick: cs => cs[0]
       });
       if (!pick) {
         if (pi === 0) S.selectedUid = card.uid;
-        toast('アタックをやめました');
+        toast(M('toast.attackCancel'));
         return;
       }
       S.selectedUid = null;
@@ -1237,9 +1253,9 @@
     S.chain = [item];
     S.resolving = { index: 1, total: 1, item };
     S.phase = 'resolving';
-    setStatus('解決中', '自動で進みます', 'resolving');
-    SFX.support(); toast(`${sup.n}！`);
-    log(`${pn(p)}：サポート発動「${sup.n}」（${card.d.name}／チャクラ${sup.c}）`);
+    setStatus(M('status.resolving'), M('status.auto'), 'resolving');
+    SFX.support(); toast(M('toast.supOne', { sup: SM(card) }));
+    log(T('log.supportActivate', { who: pn(p), sup: I.supName(card.d), card: cname(card), c: sup.c }));
     emitCutin(cutinDataForSupport(pi, card));
     showChainBanner(); render();
     pulseTarget(p.leader.uid, pi === 0 ? 'blue' : 'purple');
@@ -1266,8 +1282,8 @@
     S.chain = []; S.resolving = null; S.banner = null; S.arrows = []; S.glow = null; S.response = null;
     if (!S.over) {
       S.phase = 'main';
-      if (pi === 0) setStatus('あなたの番', 'メイン', '');
-      else setStatus('相手の番', S.online ? 'メイン' : '自動で進みます', S.online ? '' : 'cpu');
+      if (pi === 0) setStatus(turnMain(0), M('status.main'), '');
+      else setStatus(turnMain(1), S.online ? M('status.main') : M('status.auto'), S.online ? '' : 'cpu');
     }
     render();
   }
@@ -1282,11 +1298,13 @@
     return new Promise(resolve => {
       if (p.human) {
         const cancelable = opts.cancelable != null ? opts.cancelable : (opts.optional !== false);
+        const cancelLabel = opts.cancelLabel || (opts.optional === false ? M('cancel.cannot') : M('cancel.none'));
+        const backLabel = opts.backLabel || M('back.label');
         S.targetMode = {
-          prompt, candidates: candidates.map(c => c.uid), optional: opts.optional !== false,
+          prompt: FQ(prompt), promptMsg: prompt, candidates: candidates.map(c => c.uid), optional: opts.optional !== false,
           cancelable, mandatory: !cancelable,
-          cancelLabel: opts.cancelLabel || (opts.optional === false ? 'キャンセル不可' : '選ばない（やめる）'),
-          allowBack: !!opts.allowBack, backLabel: opts.backLabel || '1つ前の選択に戻る',
+          cancelLabel: FQ(cancelLabel), cancelLabelMsg: cancelLabel,
+          allowBack: !!opts.allowBack, backLabel: FQ(backLabel), backLabelMsg: backLabel,
           promptStage: opts.promptStage || '',
           label: opts.label || null, pendingUid: null,
           resolve: c => {
@@ -1305,7 +1323,7 @@
   /* ---- 選択→確認→確定（戻る／やめる／選び直す）の共通操作 ---- */
   function pickTargetCandidate(uid) {
     if (!S || !S.targetMode) return;
-    if (!S.targetMode.candidates.includes(uid)) { SFX.error(); toast('光っているカードを選んでください'); return; }
+    if (!S.targetMode.candidates.includes(uid)) { SFX.error(); toast(M('toast.selectGlow')); return; }
     S.targetMode.pendingUid = (S.targetMode.pendingUid === uid) ? null : uid;
     SFX.select();
     render();
@@ -1313,7 +1331,7 @@
   function confirmTargetPick() {
     if (!S || !S.targetMode) return;
     const tm = S.targetMode, uid = tm.pendingUid;
-    if (!uid) { SFX.error(); toast('先に候補を選んでください'); return; }
+    if (!uid) { SFX.error(); toast(M('toast.pickFirst')); return; }
     const c = findCard(uid); if (!c) return;
     SFX.click();
     tm.resolve(c);
@@ -1331,7 +1349,7 @@
   function cancelTargetPick() {
     if (!S || !S.targetMode) return;
     const tm = S.targetMode;
-    if (!tm.cancelable) { SFX.error(); toast('この効果は必須のためキャンセルできません'); return; }
+    if (!tm.cancelable) { SFX.error(); toast(M('toast.mandatory')); return; }
     SFX.click();
     tm.resolve(null);
   }
@@ -1341,12 +1359,12 @@
     if (tm.pendingUid) { clearTargetPick(); return; }
     if (tm.allowBack) { prevTargetPick(); return; }
     if (tm.cancelable) { cancelTargetPick(); return; }
-    SFX.error(); toast('この効果は必須のためキャンセルできません（候補は選び直せます）');
+    SFX.error(); toast(M('toast.mandatoryReselect'));
   }
 
   function armResponse(uid) {
     if (!S || !S.response) return;
-    if (!S.response.items.includes(uid)) { SFX.error(); toast('光っているサポートカードを選んでください'); return; }
+    if (!S.response.items.includes(uid)) { SFX.error(); toast(M('toast.selectGlowSupport')); return; }
     S.response.pendingUid = (S.response.pendingUid === uid) ? null : uid;
     if (S.response.pendingUid) S.selectedUid = uid;
     SFX.select();
@@ -1356,7 +1374,7 @@
     if (!S || !S.response) return;
     const resp = S.response;
     const targetUid = uid != null ? uid : resp.pendingUid;
-    if (!targetUid) { SFX.error(); toast('先に発動するサポートを選んでください'); return; }
+    if (!targetUid) { SFX.error(); toast(M('toast.pickFirstSupport')); return; }
     if (!resp.items.includes(targetUid)) return;
     const c = findCard(targetUid); if (!c) return;
     SFX.click();
@@ -1421,7 +1439,7 @@
     if (S.targetMode) { pickTargetCandidate(uid); return; }
     if (S.response) {
       if (S.response.player === 0) armResponse(uid);
-      else { SFX.error(); toast('光っているサポートカードを選んでください'); }
+      else { SFX.error(); toast(M('toast.selectGlowSupport')); }
       return;
     }
     if (stagedAction) stagedAction = null; // 別のカードを選ぶと確認待ちは取り消し
@@ -1440,11 +1458,7 @@
     return s.replace(/あなた|相手/g, m => (m === 'あなた' ? '相手' : 'あなた'));
   }
   function flipBanner(b) {
-    if (!b) return null;
-    return Object.assign({}, b, {
-      title: flipWords(b.title), desc: flipWords(b.desc), kicker: flipWords(b.kicker),
-      chain: b.chain ? b.chain.map(x => Object.assign({}, x, { label: flipWords(x.label) })) : null
-    });
+    return b || null;
   }
   function serCardForGuest(c) {
     // 非公開情報（ホストの手札・伏せ札、両者の山札順）はゲストへ送らない
@@ -1465,32 +1479,45 @@
     };
   }
   function responseViewFor(lastItem, items) {
-    let desc = '', source = '';
+    let desc = null, source = null;
     if (lastItem && lastItem.kind === 'attack') {
-      source = `${cname(lastItem.attacker)}の攻撃`;
-      desc = `相手の ${cname(lastItem.attacker)} があなたの ${isLeader(lastItem.target) ? 'リーダー' : cname(lastItem.target)} にアタック（${isLeader(lastItem.target) ? 'ダメージ' + dmgOf(lastItem.attacker) : 'パワー' + powOf(lastItem.attacker)}）。サポートで応答できます。`;
+      const tgt = lastItem.target;
+      source = M('resp.sourceAttack', { card: CM(lastItem.attacker) });
+      if (isLeader(tgt)) {
+        desc = M('resp.descAttackLeader', { attackerWho: WM(lastItem.player), card: CM(lastItem.attacker), targetWho: WM(tgt.owner), dmg: dmgOf(lastItem.attacker) });
+      } else {
+        desc = M('resp.descAttackChar', { attackerWho: WM(lastItem.player), card: CM(lastItem.attacker), targetWho: WM(tgt.owner), target: CM(tgt), pow: powOf(lastItem.attacker) });
+      }
     } else if (lastItem) {
-      source = lastItem.card && lastItem.card.d ? lastItem.card.d.name : lastItem.short;
-      desc = `相手が「${lastItem.short}」を発動。無効にするサポートはありますか？`;
+      source = lastItem.card && lastItem.card.d ? CM(lastItem.card) : lastItem.short;
+      desc = M('resp.descSupport', { short: lastItem.short });
     }
     const choices = [];
     for (const uid of items || []) {
       const c = findCard(uid); if (!c || !c.d.sup) continue;
-      choices.push({ uid, label: `発動：${c.d.sup.n}（${c.d.name}）`, small: `チャクラ${c.d.sup.c}・${TIMING_LABEL[c.d.sup.t]}／${supportDesc(c)}` });
+      choices.push({ uid, label: M('resp.choiceLabel', { sup: SM(c), card: CM(c) }), small: M('resp.choiceSmall', { c: c.d.sup.c, timing: { TT: c.d.sup.t }, desc: supportDesc(c) }) });
     }
-    return { title: '応答の番｜サポート', desc, source, choices };
+    return { title: M('resp.title'), desc, source, choices };
   }
   function buildResultView(viewer) {
     const win = S.winner === viewer;
     const me = S.players[viewer];
-    const winMsg = me.dk === 'N' ? 'ナルトの道は開けた！' : 'サスケの道は開けた！';
-    return {
-      win,
-      title: win ? (S.disconnect ? '不戦勝！' : '勝利！') : '敗北…',
-      sub: S.disconnect ? (win ? '相手が切断しました（不戦勝）。' : '通信が切断されました。')
-        : `${S.T}ターンで決着。${win ? winMsg : '次はもっと上手く戦える。'}`,
-      statsHTML: `<div><b>${S.T}</b>ターン</div><div><b>${S.stats.attacks}</b>アタック</div><div><b>${S.stats.supports}</b>サポート発動</div><div><b>${Math.max(0, me.leader.lp)}</b>残りLIFE</div>`
-    };
+    const winMsg = me.dk === 'N' ? M('result.winNaruto') : M('result.winSasuke');
+    let title, sub;
+    if (S.disconnect) {
+      title = win ? M('result.forfeitWin') : M('result.lose');
+      sub = win ? M('result.peerLeftWin') : M('result.peerLeftLose');
+    } else {
+      title = win ? M('result.win') : M('result.lose');
+      sub = M('result.sub', { turns: S.T, msg: win ? winMsg : M('result.tryAgain') });
+    }
+    const stats = [
+      { n: S.T, label: M('result.stats.turns') },
+      { n: S.stats.attacks, label: M('result.stats.attacks') },
+      { n: S.stats.supports, label: M('result.stats.supports') },
+      { n: Math.max(0, me.leader.lp), label: M('result.stats.life') }
+    ];
+    return { win, title, sub, stats };
   }
 
   function buildGuestPayload() {
@@ -1503,15 +1530,15 @@
     };
     const v = {
       mode: 'wait', busy: true,
-      ui: { main: flipWords(S.ui.main), sub: flipWords(S.ui.sub), cls: S.ui.cls || '' },
-      banner: flipBanner(S.banner),
+      ui: { main: S.ui.main, sub: S.ui.sub, cls: S.ui.cls || '' },
+      banner: S.banner,
       arrows: S.arrows, glow: S.glow, hitUid: S.hitUid,
       cutin: flipCutin(S.lastCutin)
     };
     if (S.toastState) v.toast = S.toastState;
     if (S.over) {
       v.mode = 'over';
-      v.ui = { main: '対戦終了', sub: '', cls: '' };
+      v.ui = { main: M('status.ended'), sub: '', cls: '' };
       v.banner = null;
     } else if (S.phase === 'mulligan') {
       v.mode = 'mulligan';
@@ -1526,10 +1553,11 @@
       if (S.remotePrompt.kind === 'target') {
         v.mode = 'target';
         v.target = {
-          id: S.remotePrompt.id, prompt: flipWords(S.remotePrompt.prompt), optional: S.remotePrompt.optional,
+          id: S.remotePrompt.id, prompt: S.remotePrompt.prompt, optional: S.remotePrompt.optional,
           cancelable: S.remotePrompt.cancelable !== false, mandatory: S.remotePrompt.mandatory === true,
-          cancelLabel: flipWords(S.remotePrompt.cancelLabel || '選ばない（やめる）'),
-          allowBack: !!S.remotePrompt.allowBack, backLabel: flipWords(S.remotePrompt.backLabel || '1つ前の選択に戻る'),
+          cancelLabel: S.remotePrompt.cancelLabel || M('cancel.none'),
+          allowBack: !!S.remotePrompt.allowBack, backLabel: S.remotePrompt.backLabel || M('back.label'),
+          promptStage: S.remotePrompt.promptStage || '',
           candidates: S.remotePrompt.candInfo
         };
       } else if (S.remotePrompt.kind === 'response') {
@@ -1541,7 +1569,7 @@
       const p1 = S.players[1];
       const actions = [];
       for (const c of [...p1.hand, ...p1.sup, ...p1.field, p1.leader]) {
-        for (const a of getActionsFor(1, c)) actions.push({ uid: c.uid, label: flipWords(a.label), small: flipWords(a.small || ''), cls: a.cls || '', direct: !!a.direct });
+        for (const a of getActionsFor(1, c)) actions.push({ uid: c.uid, id: a.id, cls: a.cls || '', direct: !!a.direct });
       }
       v.offer = { actions };
     } else if (S.resolving || S.phase === 'resolving') {
@@ -1551,13 +1579,13 @@
         index: S.resolving ? S.resolving.index : 0,
         total: S.resolving ? S.resolving.total : rev.length,
         items: rev.map((it, i) => ({
-          n: it.n, short: flipWords(it.short), negated: !!it.negated,
+          n: it.n, short: it.short, negated: !!it.negated,
           done: S.resolving ? i < S.resolving.index - 1 : false,
           now: S.resolving ? i === S.resolving.index - 1 : false
         }))
       };
-    } else if (S.acting) { v.mode = 'wait'; v.waitText = '相手が操作中です…'; }
-    else if (S.active === 0) { v.mode = 'wait'; v.waitText = '相手のターンです…'; }
+    } else if (S.acting) { v.mode = 'wait'; v.waitText = 'oppActing'; }
+    else if (S.active === 0) { v.mode = 'wait'; v.waitText = 'oppTurn'; }
     return { t: 'state', snap, view: v };
   }
 
@@ -1575,12 +1603,12 @@
   }
   function sendToHost(obj) { if (NCNet && S && S.online === 'guest') NCNet.send(obj); }
 
-  function sendGuestAction(uid, label, small) {
+  function sendGuestAction(uid, id) {
     if (!S || S.online !== 'guest' || !S.view || S.view.mode !== 'main') return;
     SFX.click();
     S.busy = true;
     render();
-    sendToHost({ t: 'act', uid, label, small });
+    sendToHost({ t: 'act', uid, id });
   }
 
   function applyGuestSnapshot(msg) {
@@ -1600,7 +1628,7 @@
         };
       };
       return {
-        i: idx, dk: ps.dk, human: idx === 0, name: idx === 0 ? 'あなた' : '相手',
+        i: idx, dk: ps.dk, human: idx === 0, name: idx === 0 ? I.t('player.you') : I.t('player.opp'),
         leader: buildC(ps.leader), deck: ps.deck.map(buildC), hand: ps.hand.map(buildC), field: ps.field.map(buildC),
         sup: ps.sup.map(buildC), trash: ps.trash.map(buildC), chakra: ps.chakra.slice(),
         turnNo: ps.turnNo, usedSummon: !!ps.usedSummon, usedIno: !!ps.usedIno, usedLeaderMain: !!ps.usedLeaderMain, lock: ps.lock
@@ -1622,20 +1650,20 @@
       busy: !!v.busy, selectedUid: prevSel,
       banner: v.banner || null,
       arrows: v.arrows || [], glow: v.glow || null, hitUid: v.hitUid || null,
-      ui: v.ui || { main: myActive === 0 ? 'あなたの番' : '相手の番', sub: 'メイン', cls: '' },
+      ui: v.ui || { main: M('status.yourTurn'), sub: M('status.main'), cls: '' },
       log: [], view: v, resultShown: S ? !!S.resultShown : false, ripples: []
     };
     if (v.mode === 'target' && v.target) {
       const labels = {};
-      for (const c of v.target.candidates || []) labels[c.uid] = { label: c.label, small: c.small };
+      for (const c of v.target.candidates || []) labels[c.uid] = { label: FQ(c.label), small: FQ(c.small) };
       const candUids = (v.target.candidates || []).map(c => c.uid);
       const keepPending = (prevTargetPending && prevTargetPending.id === v.target.id && candUids.includes(prevTargetPending.uid)) ? prevTargetPending.uid : null;
       const cancelable = v.target.cancelable != null ? !!v.target.cancelable : !!v.target.optional;
       newS.targetMode = {
-        viewId: v.target.id, prompt: v.target.prompt, candidates: candUids, optional: !!v.target.optional,
+        viewId: v.target.id, prompt: FQ(v.target.prompt), promptMsg: v.target.prompt, candidates: candUids, optional: !!v.target.optional,
         cancelable, mandatory: v.target.mandatory != null ? !!v.target.mandatory : !cancelable,
-        cancelLabel: v.target.cancelLabel || (v.target.optional ? '選ばない（やめる）' : 'キャンセル不可'),
-        allowBack: !!v.target.allowBack, backLabel: v.target.backLabel || '1つ前の選択に戻る',
+        cancelLabel: FQ(v.target.cancelLabel || (v.target.optional ? M('cancel.none') : M('cancel.cannot'))),
+        allowBack: !!v.target.allowBack, backLabel: FQ(v.target.backLabel || M('back.label')),
         promptStage: v.target.promptStage || '',
         labels, pendingUid: keepPending,
         resolve: c => {
@@ -1672,7 +1700,7 @@
       if (S.hitUid && S.hitUid !== prevSig.hit) pulseTarget(S.hitUid, 'red');
     }
     if (v.mode === 'over') closeModal();
-    if (v.toast && v.toast.seq > lastGuestToastSeq) { lastGuestToastSeq = v.toast.seq; toast(v.toast.text); }
+    if (v.toast && v.toast.seq > lastGuestToastSeq) { lastGuestToastSeq = v.toast.seq; toast(v.toast.text, false, { flip: true, online: true }); }
     if ($('#home') && !$('#home').classList.contains('hidden')) showGameScreen();
     if ($('#matchBackdrop') && !$('#matchBackdrop').classList.contains('hidden')) $('#matchBackdrop').classList.add('hidden');
     if (!$('#game').classList.contains('hidden')) updateNetBadge();
@@ -1695,7 +1723,7 @@
       if (S.over || S.active !== 1 || S.phase !== 'main' || S.acting || !(S.remote && S.remote.active)) return;
       const card = findCard(data.uid);
       if (!card || card.owner !== 1) { broadcastNow(); return; }
-      const a = getActionsFor(1, card).find(x => (flipWords(x.label) === data.label || x.label === data.label) && (flipWords(x.small || '') === data.small || (x.small || '') === data.small));
+      const a = getActionsFor(1, card).find(x => x.id === data.id) || (data.label ? getActionsFor(1, card).find(x => flipWords(x.label) === data.label) : null);
       if (!a) { broadcastNow(); return; }
       SFX.click();
       stopOppWatchdog();
@@ -1759,23 +1787,23 @@
       if (kind === 'host_turn' && S.view && S.view.mode === 'mulligan' && S.view.mulligan && S.view.mulligan.pending) return;
     }
     const secs = Math.round(NET_TIMEOUT_MS / 1000);
-    openModal('応答がありません', `
-      <p style="font-size:14px; font-weight:700; color:var(--navy); margin:0 0 6px">${kind === 'host_turn' ? '相手の操作が止まっているようです。' : '相手からの応答がありません。'}</p>
-      <p>通信が不安定か、相手が離席している可能性があります（${secs}秒応答なし）。</p>
+    openModal(T('modal.noResponseTitle'), `
+      <p style="font-size:14px; font-weight:700; color:var(--navy); margin:0 0 6px">${esc(kind === 'host_turn' ? T('modal.noResponseHostTurn') : T('modal.noResponseGuest'))}</p>
+      <p>${esc(T('modal.noResponseDetail', { secs }))}</p>
       <div class="act-btns">
-        <button class="act-btn blue" data-net-wait="1"><span>もう少し待つ</span><small>タイムアウトを再計測します</small></button>
-        ${S.online === 'host' ? '<button class="act-btn" data-net-forfeit="1"><span>不戦勝で対戦を終了する</span></button>' : ''}
-        <button class="act-btn ghost" data-net-leave="1"><span>退出してホームへ戻る</span></button>
+        <button class="act-btn blue" data-net-wait="1"><span>${esc(T('modal.waitMore'))}</span><small>${esc(T('modal.waitMoreSmall'))}</small></button>
+        ${S.online === 'host' ? `<button class="act-btn" data-net-forfeit="1"><span>${esc(T('modal.forfeit'))}</span></button>` : ''}
+        <button class="act-btn ghost" data-net-leave="1"><span>${esc(T('modal.leave'))}</span></button>
       </div>`);
   }
 
   function onPeerLeft() {
     stopOppWatchdog();
-    if (matchState === 'searching') { matchFail('マッチングが中断されました。もう一度お試しください。'); return; }
+    if (matchState === 'searching') { matchFail(T('match.errInterrupted')); return; }
     if (!S || !S.online || S.over) return;
     S.over = true; S.phase = 'over'; S.winner = 0; S.disconnect = true;
     abortMulliganPrompts();
-    log('相手が切断しました（不戦勝）');
+    log(T('log.peerLeft'));
     if (S.online === 'host') {
       broadcastNow();
       showResult();
@@ -1797,18 +1825,21 @@
     const nb = $('#netBadge'); if (!nb) return;
     if (S && S.online) {
       nb.classList.remove('hidden');
-      nb.textContent = `🌐 オンライン｜シード ${S.seed}｜${S.online === 'host' ? 'ホスト' : 'ゲスト'}`;
+      nb.textContent = T('net.onlineBadge', { seed: S.seed, role: T(S.online === 'host' ? 'role.host' : 'role.guest') });
     } else nb.classList.add('hidden');
   }
 
   function showResultView(rv) {
     const rc = $('#resultCard');
     rc.classList.toggle('lose', !rv.win);
-    $('#resultTitle').textContent = rv.title;
-    $('#resultSub').textContent = rv.sub;
-    $('#resultStats').innerHTML = rv.statsHTML;
+    $('#resultTitle').textContent = FQ(rv.title);
+    $('#resultSub').textContent = FQ(rv.sub);
+    const stats = rv.stats || [];
+    $('#resultStats').innerHTML = stats.length
+      ? stats.map(x => `<div><b>${esc(x.n)}</b>${esc(FQ(x.label))}</div>`).join('')
+      : '';
     const again = $('#resultAgain span');
-    if (again && S && S.online) again.textContent = 'もう一度ランダム対戦';
+    if (again) again.textContent = T(S && S.online ? 'result.againOnline' : 'result.again');
     $('#resultBackdrop').classList.remove('hidden');
   }
 
@@ -1819,9 +1850,9 @@
   function openMatchOverlay() {
     const card = $('#matchCard'); if (!card) return;
     card.classList.remove('found', 'error');
-    $('#matchTitle').textContent = '対戦相手を探しています…';
-    $('#matchText').textContent = '同じルールで対戦できるプレイヤーを待っています。';
-    $('#matchDeck').textContent = DECKS[config.deck].name + '（' + DECKS[config.deck].color + '）';
+    $('#matchTitle').textContent = T('match.searching');
+    $('#matchText').textContent = T('match.searchText');
+    $('#matchDeck').textContent = I.deck(config.deck, 'name') + '（' + I.deck(config.deck, 'color') + '）';
     $('#matchElapsed').textContent = '0:00';
     $('#matchCancel').classList.remove('hidden');
     $('#matchBackdrop').classList.remove('hidden');
@@ -1835,10 +1866,10 @@
     if (matchTimer) { clearInterval(matchTimer); matchTimer = null; }
     matchState = 'idle';
     const el = $('#matchBackdrop'); if (el) el.classList.add('hidden');
-    openModal('通信エラー', `<p style="font-weight:700; color:var(--navy)">${esc(text)}</p><p>CPU対戦はそのまま遊べます。</p><div class="act-btns"><button class="act-btn blue" data-net-ok="1"><span>OK</span></button></div>`);
+    openModal(T('modal.commError'), `<p style="font-weight:700; color:var(--navy)">${esc(text)}</p><p>${esc(T('modal.cpuStill'))}</p><div class="act-btns"><button class="act-btn blue" data-net-ok="1"><span>OK</span></button></div>`);
   }
   function startMatchmaking() {
-    if (!NCNet) { matchFail('オンライン機能が読み込まれていません。'); return; }
+    if (!NCNet) { matchFail(T('match.errNoNet')); return; }
     if (matchState === 'searching' || matchState === 'found') return;
     SFX.click();
     matchState = 'searching';
@@ -1847,7 +1878,7 @@
     if (matchTimer) clearInterval(matchTimer);
     matchTimer = setInterval(() => { const el = $('#matchElapsed'); if (el) el.textContent = fmtElapsed(Date.now() - matchStartAt); }, 500);
     NCNet.queue(config.deck).catch(() => {
-      if (matchState === 'searching') matchFail('マッチングサーバーに接続できませんでした。');
+      if (matchState === 'searching') matchFail(T('match.errConnect'));
     });
   }
   function cancelMatchmaking() {
@@ -1863,8 +1894,8 @@
       netSession = { role: msg.role, seed: msg.seed, opponentDeck: msg.opponentDeck };
       matchState = 'found';
       const card = $('#matchCard'); if (card) card.classList.add('found');
-      $('#matchTitle').textContent = '対戦相手が見つかりました！';
-      $('#matchText').textContent = `相手：${DECKS[msg.opponentDeck].name}（${DECKS[msg.opponentDeck].color}）／先攻・後攻と山札はシード ${msg.seed} で両者同期します。`;
+      $('#matchTitle').textContent = T('match.found');
+      $('#matchText').textContent = T('match.foundText', { deck: I.deck(msg.opponentDeck, 'name'), color: I.deck(msg.opponentDeck, 'color'), seed: msg.seed });
       const el = $('#matchElapsed'); if (el) el.textContent = fmtElapsed(Date.now() - matchStartAt);
       const cb = $('#matchCancel'); if (cb) cb.classList.add('hidden');
       setTimeout(() => {
@@ -1881,10 +1912,10 @@
     });
     NCNet.on('peer_left', () => onPeerLeft());
     NCNet.on('close', () => {
-      if (matchState === 'searching') matchFail('サーバーとの接続が切れました。');
+      if (matchState === 'searching') matchFail(T('match.errDisconnect'));
       else if (S && S.online && !S.over) onPeerLeft();
     });
-    NCNet.on('error', (m) => { if (matchState === 'searching') matchFail('サーバーエラー：' + m); });
+    NCNet.on('error', (m) => { if (matchState === 'searching') matchFail(T('match.errServer', { msg: m })); });
   }
 
   /* ============================================================
@@ -1926,8 +1957,8 @@
   async function cpuTurn() {
     const p = S.players[1], hum = S.players[0];
     S.phase = 'main'; S.busy = true; S.selectedUid = null;
-    setStatus('相手の番', '自動で進みます', 'cpu');
-    S.banner = { badge: '', badgeClass: '', kicker: '自動で進行', title: 'CPUのターン', desc: 'CPUが操作しています…', thumbId: p.leader.id, chain: null };
+    setStatus(M('status.oppTurn'), M('status.auto'), 'cpu');
+    S.banner = { badge: '', badgeClass: '', kicker: M('banner.cpuKicker'), title: M('banner.cpuTitle'), desc: M('banner.cpuDesc'), thumbId: p.leader.id, chain: null, kind: 'cpu', cutin: false };
     render(); await wait(850);
     if (S.over) return;
 
@@ -1941,7 +1972,7 @@
       if (chars.length) {
         const pick = cpuPickSummon(p, chars);
         p.usedSummon = true; takeCard(p, pick); S.banner = null;
-        await doSummon(1, pick, { label: '登場カード', text: '登場カードをレストして登場' });
+        await doSummon(1, pick, { label: M('log.summonReasonDefault'), text: M('log.summonReasonEntry') });
         if (S.over) return;
       }
     }
@@ -1950,7 +1981,7 @@
       const cand = p.field.filter(c => powOf(c) + 3 >= 10).sort((a, b) => powOf(b) - powOf(a))[0];
       if (cand) {
         spendChakra(p, 1); cand.pm += 3; p.usedLeaderMain = true;
-        log(`CPU：リーダーの効果で ${cname(cand)} のパワー+3（${powOf(cand)}）`); toast('CPU：パワー+3');
+        log(T('log.leaderBuff', { who: pn(p), card: cname(cand), pow: powOf(cand) })); toast(M('toast.cpuPow3'));
         render(); await wait(550);
       }
     }
@@ -1971,14 +2002,14 @@
       if (p.sup.length >= 5) break;
       if (plainChars === 0 && p.hand.filter(x => x.d.type === 'char').length <= 1) break;
       takeCard(p, c); c.zone = 'sup'; p.sup.push(c);
-      log(`CPU：サポートを1枚セット（${c.d.name}「${c.d.sup.n}」）`);
+      log(T('log.setSupport', { who: pn(p), card: cname(c), sup: I.supName(c.d) }));
       render(); await wait(320);
     }
     // 8. myMain ninjutsu
     const mm = p.sup.find(c => c.d.sup.t === 'myMain' && chakraAvail(p) >= c.d.sup.c);
     if (mm) {
       const oppScore = hum.field.reduce((a, c) => a + scoreFor(1, c), 0), myScore = p.field.reduce((a, c) => a + scoreFor(1, c), 0);
-      if (hum.field.length >= 2 && oppScore - myScore >= 12) { await activateSupportFromMain(1, mm); S.phase = 'main'; S.active = 1; setStatus('相手の番', '自動で進みます', 'cpu'); render(); }
+      if (hum.field.length >= 2 && oppScore - myScore >= 12) { await activateSupportFromMain(1, mm); S.phase = 'main'; S.active = 1; setStatus(M('status.oppTurn'), M('status.auto'), 'cpu'); render(); }
     }
     if (S.over) return;
     // 9. attacks
@@ -1990,7 +2021,7 @@
       const att = ready[0];
       if (p.dk === 'N' && chakraAvail(p) >= 1 && !p.usedLeaderMain && !isLeader(att) && hum.field.some(c => c.rested && powOf(att) < hpOf(c) && powOf(att) + 3 >= hpOf(c) && scoreFor(1, c) >= 8)) {
         spendChakra(p, 1); att.pm += 3; p.usedLeaderMain = true;
-        log(`CPU：リーダーの効果で ${cname(att)} のパワー+3（${powOf(att)}）`);
+        log(T('log.leaderBuff', { who: pn(p), card: cname(att), pow: powOf(att) }));
         render(); await wait(450);
       }
       const targets = hum.field.filter(c => c.rested && powOf(att) >= hpOf(c)).sort((a, b) => scoreFor(1, b) - scoreFor(1, a));
@@ -1998,7 +2029,7 @@
       if (targets.length && (isEX(targets[0]) || powOf(targets[0]) >= 7 || hum.leader.lp > 12)) target = targets[0]; else target = hum.leader;
       await declareAttack(1, att, target);
       if (S.over) break;
-      S.phase = 'main'; S.active = 1; setStatus('相手の番', '自動で進みます', 'cpu'); render();
+      S.phase = 'main'; S.active = 1; setStatus(M('status.oppTurn'), M('status.auto'), 'cpu'); render();
       await wait(350);
     }
     if (S.over) return;
@@ -2010,7 +2041,7 @@
 
   async function cpuRecover(p) {
     p.leader.rested = true; flipChakra(p); SFX.heal();
-    log(`CPU：リーダーをレストしてチャクラをすべて表向きにした（5/5）`); toast('CPU：チャクラ回復');
+    log(T('log.recover', { who: pn(p) })); toast(M('toast.cpuRecover'));
     render(); await wait(550);
   }
   async function cpuSasukeDraw(p) {
@@ -2021,7 +2052,7 @@
       const s = isEX(c) ? (flagEX(p, c) ? 99 : 4) : (c.d.pow + (c.d.sup ? 3 : 0));
       return s < a.s ? { c, s } : a;
     }, { c: null, s: 1e9 }).c;
-    if (worst) { p.hand.splice(p.hand.indexOf(worst), 1); worst.zone = 'deck'; p.deck.unshift(worst); log(`CPU：1枚引き、${cname(worst)}をデッキの上に置いた`); }
+    if (worst) { p.hand.splice(p.hand.indexOf(worst), 1); worst.zone = 'deck'; p.deck.unshift(worst); log(T('log.sasukeDraw', { who: pn(p), card: cname(worst) })); }
     render(); await wait(450);
   }
   async function cpuEX(p, ex) {
@@ -2039,7 +2070,7 @@
       if (a[0]) picks.push(a[0]);
     }
     if (!picks.length) return;
-    toast(`EX ${cname(ex)} 登場！`); SFX.summon();
+    toast(M('toast.exSummon', { card: CM(ex) })); SFX.summon();
     await payEX(p, ex, picks);
     await wait(450);
   }
@@ -2050,22 +2081,21 @@
   function cutinDataForSupport(pi, card) {
     const sup = card.d.sup || {};
     return {
-      cardId: card.id, technique: sup.n || cname(card), sub: card.d.name,
+      cardId: card.id, technique: SM(card), sub: CM(card),
       chakra: sup.c || 0, dmg: 0, side: pi === 0 ? 'my' : 'opp', kind: 'support'
     };
   }
   function cutinDataForAttack(pi, attacker, target) {
     return {
-      cardId: attacker.id, technique: `${cname(attacker)}の攻撃`,
-      sub: isLeader(target) ? `${pn(S.players[1 - pi])}のリーダーへ` : `${cname(target)}へ`,
+      cardId: attacker.id, technique: M('cutin.techniqueAttack', { card: CM(attacker) }),
+      sub: isLeader(target) ? M('cutin.toLeader', { who: WM(target.owner) }) : M('cutin.toCard', { card: CM(target) }),
       chakra: 0, dmg: dmgOf(attacker), side: pi === 0 ? 'my' : 'opp', kind: 'attack'
     };
   }
   function flipCutin(d) {
     if (!d) return null;
     return Object.assign({}, d, {
-      side: d.side === 'my' ? 'opp' : 'my',
-      technique: flipWords(d.technique || ''), sub: flipWords(d.sub || '')
+      side: d.side === 'my' ? 'opp' : 'my'
     });
   }
   function emitCutin(data) {
@@ -2081,15 +2111,15 @@
     const card = CARDS[d.cardId];
     const img = $('#cutinImg');
     if (img) { img.src = IMG + (card ? card.img : SUPPORT_IMG.cardBack); img.alt = d.sub || ''; }
-    const who = d.side === 'my' ? 'あなた' : ((S && S.online) ? '相手' : 'CPU');
-    const kicker = d.kind === 'attack' ? `${who}のアタック` : `${who}のカットイン`;
+    const who = d.side === 'my' ? T('who.you') : T((S && S.online) ? 'who.opp' : 'who.cpu');
+    const kicker = T(d.kind === 'attack' ? 'cutin.kickerAttack' : 'cutin.kickerCutin', { who });
     $('#cutinKicker').innerHTML = `<span class="cutin-bars">||</span>${esc(kicker)}`;
-    $('#cutinName').textContent = d.technique || '';
-    $('#cutinSub').textContent = d.sub || '';
+    $('#cutinName').textContent = F(d.technique) || '';
+    $('#cutinSub').textContent = F(d.sub) || '';
     const chEl = $('#cutinChakra');
     if (d.chakra > 0) {
       chEl.className = 'cutin-chakra cost';
-      chEl.innerHTML = `<span class="cc-label">チャクラ</span><span class="cc-diamonds">${'<i></i>'.repeat(Math.max(1, Math.min(5, d.chakra)))}</span><b>-${d.chakra}</b>`;
+      chEl.innerHTML = `<span class="cc-label">${esc(T('cutin.chakra'))}</span><span class="cc-diamonds">${'<i></i>'.repeat(Math.max(1, Math.min(5, d.chakra)))}</span><b>-${d.chakra}</b>`;
     } else if (d.dmg > 0) {
       chEl.className = 'cutin-chakra dmg';
       chEl.innerHTML = `<span class="cc-label">DAMAGE</span><b>${d.dmg}</b>`;
@@ -2158,26 +2188,15 @@
       const uid = items.includes(S.response.pendingUid) ? S.response.pendingUid : (items.includes(S.selectedUid) ? S.selectedUid : (items.includes(popupPickUid) ? popupPickUid : items[0]));
       popupPickUid = uid;
       const c = findCard(uid); if (!c) return null;
-      let label = c.d.sup ? c.d.sup.n : cname(c);
+      let label = c.d.sup ? I.supName(c.d) : cname(c);
       let desc = supportDesc(c);
       let cost = c.d.sup ? c.d.sup.c : 0;
-      if (S.response.viewData) {
-        const ch = (S.response.viewData.choices || []).find(x => x.uid === uid);
-        if (ch) {
-          const m = String(ch.label || '').match(/発動：(.+?)（/);
-          if (m) label = m[1];
-          const sm = String(ch.small || '');
-          const cut = sm.match(/／(.+)$/);
-          if (cut) desc = cut[1];
-          const cm = sm.match(/^チャクラ(\d+)/); if (cm) cost = +cm[1];
-        }
-      }
       return { mode: 'response', uid, card: c, name: label, desc, cost: cost || 1, items, index: items.indexOf(uid) };
     }
     if (S.active === 0 && S.phase === 'main' && !S.busy && S.selectedUid) {
       const c = findCard(S.selectedUid);
       if (c && c.owner === 0 && c.zone === 'sup' && c.d.sup && canActivateSupport(0, c, null)) {
-        return { mode: 'main', uid: c.uid, card: c, name: c.d.sup.n, desc: supportDesc(c), cost: c.d.sup.c, items: [c.uid], index: 0 };
+        return { mode: 'main', uid: c.uid, card: c, name: I.supName(c.d), desc: supportDesc(c), cost: c.d.sup.c, items: [c.uid], index: 0 };
       }
     }
     return null;
@@ -2192,10 +2211,10 @@
     el.dataset.mode = ctx.mode;
     $('#bpThumb').src = cardImg(ctx.card);
     $('#bpName').textContent = ctx.name;
-    $('#bpDesc').textContent = ctx.desc || '';
+    $('#bpDesc').textContent = FQ(ctx.desc) || '';
     const btnA = $('#bpActivate');
     const armed = (ctx.mode === 'response' && S.response && S.response.pendingUid === ctx.uid);
-    btnA.innerHTML = `<span>${armed ? '✅ 発動を確定' : '⚡ 発動'}</span><i>♦${ctx.cost}</i>`;
+    btnA.innerHTML = `<span>${esc(armed ? T('bp.activateConfirm') : T('bp.activate'))}</span><i>♦${ctx.cost}</i>`;
     btnA.classList.toggle('armed', !!armed);
     btnA.dataset.popUid = String(ctx.uid);
     $('#bpPass').classList.toggle('hidden', ctx.mode !== 'response');
@@ -2203,7 +2222,7 @@
     const pager = $('#bpPager');
     if (ctx.items.length > 1) {
       pager.classList.remove('hidden');
-      pager.innerHTML = ctx.items.map((u, i) => `<button type="button" class="bp-dot ${i === ctx.index ? 'on' : ''}" data-pop-pick="${u}" aria-label="${i + 1}枚目"></button>`).join('') + `<span class="bp-count">${ctx.index + 1}/${ctx.items.length}</span>`;
+      pager.innerHTML = ctx.items.map((u, i) => `<button type="button" class="bp-dot ${i === ctx.index ? 'on' : ''}" data-pop-pick="${u}" aria-label="${esc(T('bp.pageAria', { n: i + 1 }))}"></button>`).join('') + `<span class="bp-count">${ctx.index + 1}/${ctx.items.length}</span>`;
     } else { pager.classList.add('hidden'); pager.innerHTML = ''; }
     if (wasHidden) { requestAnimationFrame(positionBoardPopup); SFX.popup(); }
     else requestAnimationFrame(positionBoardPopup);
@@ -2246,7 +2265,7 @@
       return;
     }
     if (S.active === 0 && S.phase === 'main' && !S.busy && !S.over) {
-      const act = getActions(c).find(a => /発動/.test(a.label));
+      const act = getActions(c).find(a => a.id === 'activate');
       if (act) handleActionClick(act);
     }
   }
@@ -2254,10 +2273,10 @@
   /* 右下「わりこめるよ」ガイドパネル */
   function getResponseSourceText() {
     if (!S || !S.response) return '';
-    if (S.response.viewData) return S.response.viewData.source || '相手の効果';
+    if (S.response.viewData) return FQ(S.response.viewData.source || M('ip.oppEffect'));
     const li = S.response.lastItem; if (!li) return '';
-    if (li.kind === 'attack') return `${cname(li.attacker)}の攻撃`;
-    return li.card && li.card.d ? li.card.d.name : (li.short || li.title || '効果');
+    if (li.kind === 'attack') return FQ(M('resp.sourceAttack', { card: CM(li.attacker) }));
+    return li.card && li.card.d ? cname(li.card) : FQ(li.short || li.title || M('ip.oppEffect'));
   }
   function renderIntercept() {
     const el = $('#interceptPanel'); if (!el) return;
@@ -2271,11 +2290,11 @@
     if (S.response.viewData) count = (S.response.viewData.choices || []).length;
     const src = getResponseSourceText();
     el.innerHTML = `
-      <div class="ip-head"><span class="ip-pulse"></span>わりこめるよ</div>
-      <div class="ip-row"><span class="ip-ico">⚡</span><span class="ip-label">わざを使った人</span><b class="ip-val">${esc(src)}</b></div>
-      <div class="ip-row"><span class="ip-ico">⚡</span><span class="ip-label">ふせた わざ</span><b class="ip-val accent">${count}枚使える</b></div>
-      <div class="ip-row"><span class="ip-ico">›</span><span class="ip-label">見送る</span><b class="ip-val accent">できる</b></div>
-      <div class="ip-row"><span class="ip-ico">◈</span><span class="ip-label">きみのチャクラ</span><b class="ip-val">あと${chakraAvail(me)}枚</b></div>`;
+      <div class="ip-head"><span class="ip-pulse"></span>${esc(T('ip.head'))}</div>
+      <div class="ip-row"><span class="ip-ico">⚡</span><span class="ip-label">${esc(T('ip.usedBy'))}</span><b class="ip-val">${esc(src)}</b></div>
+      <div class="ip-row"><span class="ip-ico">⚡</span><span class="ip-label">${esc(T('ip.faced'))}</span><b class="ip-val accent">${esc(T('ip.usableCount', { n: count }))}</b></div>
+      <div class="ip-row"><span class="ip-ico">›</span><span class="ip-label">${esc(T('ip.pass'))}</span><b class="ip-val accent">${esc(T('ip.canDo'))}</b></div>
+      <div class="ip-row"><span class="ip-ico">◈</span><span class="ip-label">${esc(T('ip.yourChakra'))}</span><b class="ip-val">${esc(T('ip.leftCount', { n: chakraAvail(me) }))}</b></div>`;
   }
 
   /* 左下「課題とヒント」 */
@@ -2283,38 +2302,38 @@
     if (!S) return { text: '', detail: '' };
     const me = S.players[0], opp = S.players[1];
     const myLp = Math.max(0, me.leader.lp), oppLp = Math.max(0, opp.leader.lp);
-    if (S.over) return { text: S.winner === 0 ? '勝利！ お見事！' : '敗北… もう一度挑戦しよう。', detail: '' };
-    if (S.phase === 'mulligan') return { text: '最初の手札を確認。1回だけ5枚まとめて引き直せます。', detail: '「このまま開始する」か「5枚引き直す」を選ぼう。' };
+    if (S.over) return { text: T(S.winner === 0 ? 'hint.win' : 'hint.lose'), detail: '' };
+    if (S.phase === 'mulligan') return { text: T('hint.mulligan'), detail: T('hint.mulliganDetail') };
     if (S.response && S.response.player === 0) {
       const li = S.response.lastItem;
       if (S.response.viewData) {
-        const desc = S.response.viewData.desc || '応答のチャンス。';
-        return { text: `残りLIFEは${myLp}。${desc}`, detail: 'サポートで割り込むか、見送るかを選ぼう。' };
+        const desc = FQ(S.response.viewData.desc || M('hint.respChance'));
+        return { text: T('hint.respView', { lp: myLp, desc }), detail: T('hint.respDetail') };
       }
       if (li && li.kind === 'attack') {
         const dmg = dmgOf(li.attacker);
         const lethal = myLp - dmg <= 0;
         return {
-          text: `残りLIFEは${myLp}。${cname(li.attacker)}の攻撃${lethal ? 'を止めよう' : `（${dmg}ダメージ）に割り込める`}。`,
-          detail: lethal ? 'このまま通すと負け。持っているサポートで止めよう。' : '必要ならサポートで応答。温存して見送るのも手。'
+          text: lethal ? T('hint.respAttackStop', { lp: myLp, card: cname(li.attacker) }) : T('hint.respAttackBreak', { lp: myLp, card: cname(li.attacker), dmg }),
+          detail: T(lethal ? 'hint.respAttackStopDetail' : 'hint.respAttackDetail')
         };
       }
-      return { text: `残りLIFEは${myLp}。相手の「${li ? li.short : ''}」に割り込めるよ。`, detail: '無効にしたいならサポートを発動しよう。' };
+      return { text: T('hint.respSupport', { lp: myLp, short: li ? FQ(li.short) : '' }), detail: T('hint.respSupportDetail') };
     }
     if (S.resolving) {
-      const sh = S.resolving.item && S.resolving.item.short ? S.resolving.item.short : '効果';
-      return { text: `「${sh}」を解決中…`, detail: '自動で進みます。' };
+      const sh = S.resolving.item && S.resolving.item.short ? FQ(S.resolving.item.short) : T('hint.resolvingDetail');
+      return { text: T('hint.resolving', { short: sh }), detail: T('hint.resolvingDetail') };
     }
     if (S.phase === 'main' && S.active === 0 && !S.busy) {
       const atkReady = [...me.field.filter(c => canAttack(c)), ...(canAttack(me.leader) ? [me.leader] : [])];
       const maxDmg = atkReady.reduce((a, c) => a + dmgOf(c), 0);
-      if (atkReady.length && maxDmg >= oppLp) return { text: `相手の残りLIFEは${oppLp}。攻め切れる！`, detail: 'アタックで相手リーダーのLIFEを0にしよう。' };
-      if (me.turnNo < 2) return { text: me.field.length ? 'アタックは2ターン目から。伏せ札を置いて備えよう。' : 'まずはキャラを登場させよう。', detail: '登場は1ターン1回。手札のキャラを選ぼう。' };
-      if (atkReady.length) return { text: `相手の残りLIFEは${oppLp}。アタックで削ろう。`, detail: `攻撃できるのは${atkReady.length}体。` };
-      if (!me.usedSummon && me.field.length < 5) return { text: 'キャラを出して攻撃の準備をしよう。', detail: '手札のキャラを選んで「登場させる」。' };
-      return { text: '手札とチャクラを確認。ターンを終えてもいい。', detail: '' };
+      if (atkReady.length && maxDmg >= oppLp) return { text: T('hint.lethal', { lp: oppLp }), detail: T('hint.lethalDetail') };
+      if (me.turnNo < 2) return { text: T(me.field.length ? 'hint.turn1HasField' : 'hint.turn1NoField'), detail: T('hint.turn1Detail') };
+      if (atkReady.length) return { text: T('hint.attackNow', { lp: oppLp }), detail: T('hint.attackNowDetail', { n: atkReady.length }) };
+      if (!me.usedSummon && me.field.length < 5) return { text: T('hint.prepareAttack'), detail: T('hint.prepareAttackDetail') };
+      return { text: T('hint.endTurnOk'), detail: '' };
     }
-    if (S.active === 1) return { text: '相手のターン。伏せ札があればアタック時に割り込める。', detail: '「わりこめるよ」が出たらサポートを発動できる。' };
+    if (S.active === 1) return { text: T('hint.oppTurn'), detail: T('hint.oppTurnDetail') };
     return { text: '', detail: '' };
   }
   function renderHint() {
@@ -2331,21 +2350,21 @@
     const h = computeHint();
     const me = S.players[0], opp = S.players[1];
     const usable = S.response && S.response.player === 0 ? ((S.response.viewData ? (S.response.viewData.choices || []).length : (S.response.items || []).length)) : 0;
-    return `<div class="hint-modal-now"><b>いまの目標</b><p>${esc(h.text)}</p>${h.detail ? `<p class="sub">${esc(h.detail)}</p>` : ''}</div>
+    return `<div class="hint-modal-now"><b>${esc(T('hintmodal.now'))}</b><p>${esc(h.text)}</p>${h.detail ? `<p class="sub">${esc(h.detail)}</p>` : ''}</div>
       <div class="hint-grid">
-        <div><small>あなたのLIFE</small><b>${Math.max(0, me.leader.lp)}</b></div>
-        <div><small>相手のLIFE</small><b>${Math.max(0, opp.leader.lp)}</b></div>
-        <div><small>チャクラ</small><b>${chakraAvail(me)}/5</b></div>
-        <div><small>応答できる伏せ札</small><b>${usable}枚</b></div>
+        <div><small>${esc(T('hintmodal.yourLife'))}</small><b>${Math.max(0, me.leader.lp)}</b></div>
+        <div><small>${esc(T('hintmodal.oppLife'))}</small><b>${Math.max(0, opp.leader.lp)}</b></div>
+        <div><small>${esc(T('hintmodal.chakra'))}</small><b>${chakraAvail(me)}/5</b></div>
+        <div><small>${esc(T('hintmodal.usableSup'))}</small><b>${esc(T('hintmodal.countUnit', { n: usable }))}</b></div>
       </div>
-      <h3>💡 ヒント</h3>
+      <h3>${esc(T('hintmodal.tipsTitle'))}</h3>
       <ul>
-        <li>対戦開始直後の最初の手札5枚は、先攻・後攻とも1回だけ「5枚引き直す」ことができる（同じ手札を戻してシャッフルし5枚ドロー）。</li>
-        <li>相手のアタックや忍術には、伏せ札のサポートで割り込める（カットイン）。解決は最後に発動したものから逆順。</li>
-        <li>チャクラは使うと戻らない。第2ターン以降はリーダーをレストして全回復できる。</li>
-        <li>EXキャラは条件を満たすキャラをトラッシュに置くと登場できる。うちはサスケ(EX)は相手のリーダーかキャラ1体を次の相手ターン終了までアタック不可にする。</li>
-        <li>「アタック不可」のカードは、指定されたターンの終了まで攻撃できない（盤面に「アタック不可」バッジ表示）。</li>
-        <li>「↺ やり直し」で同じ設定のまま最初からやり直せる。</li>
+        <li>${esc(T('hintmodal.t1'))}</li>
+        <li>${esc(T('hintmodal.t2'))}</li>
+        <li>${esc(T('hintmodal.t3'))}</li>
+        <li>${esc(T('hintmodal.t4'))}</li>
+        <li>${esc(T('hintmodal.t5'))}</li>
+        <li>${esc(T('hintmodal.t6'))}</li>
       </ul>`;
   }
 
@@ -2353,16 +2372,16 @@
      RENDERING
      ============================================================ */
   function whereLabel(c) {
-    if (!c) return '・カード';
-    if (S.resolving && S.resolving.item.card && S.resolving.item.card.uid === c.uid && c.owner === 1) return '・相手の発動した術';
-    if (S.response && S.response.lastItem && S.response.lastItem.card && S.response.lastItem.card.uid === c.uid && c.owner === 1) return '・相手の発動した術';
-    if (c.zone === 'hand') return c.owner === 0 ? '・手札' : '・相手の手札';
-    if (c.zone === 'field') return c.owner === 0 ? '・場のキャラ' : '・相手の場のキャラ';
-    if (c.zone === 'sup') return c.owner === 0 ? '・伏せ札（サポート）' : '・相手の伏せ札';
-    if (c.zone === 'leader') return c.owner === 0 ? '・あなたのリーダー' : '・相手のリーダー';
-    if (c.zone === 'trash') return '・トラッシュ';
-    if (S.chain.length) { const it = S.chain.find(i => i.card && i.card.uid === c.uid); if (it) return '・効果のカード'; }
-    return '・カード';
+    if (!c) return T('where.card');
+    if (S.resolving && S.resolving.item.card && S.resolving.item.card.uid === c.uid && c.owner === 1) return T('where.oppTechnique');
+    if (S.response && S.response.lastItem && S.response.lastItem.card && S.response.lastItem.card.uid === c.uid && c.owner === 1) return T('where.oppTechnique');
+    if (c.zone === 'hand') return T(c.owner === 0 ? 'where.handSelf' : 'where.handOpp');
+    if (c.zone === 'field') return T(c.owner === 0 ? 'where.fieldSelf' : 'where.fieldOpp');
+    if (c.zone === 'sup') return T(c.owner === 0 ? 'where.supSelf' : 'where.supOpp');
+    if (c.zone === 'leader') return T(c.owner === 0 ? 'where.leaderSelf' : 'where.leaderOpp');
+    if (c.zone === 'trash') return T('where.trash');
+    if (S.chain.length) { const it = S.chain.find(i => i.card && i.card.uid === c.uid); if (it) return T('where.effectCard'); }
+    return T('where.card');
   }
 
   function render() {
@@ -2399,35 +2418,35 @@
       const pc = pend ? findCard(pend) : null;
       const lab = pend ? ((tm.labels && tm.labels[pend] && tm.labels[pend].label) || (pc ? cname(pc) : '')) : '';
       mode = 'target';
-      kicker = (tm.mandatory ? '効果の対象を選択（必須）' : '対象を選択') + (tm.promptStage ? ` ${tm.promptStage}` : '');
-      title = pend ? `選択中：${lab}` : tm.prompt;
+      kicker = T(tm.mandatory ? 'cb.kicker.selectMandatory' : 'cb.kicker.select') + (tm.promptStage ? ` ${tm.promptStage}` : '');
+      title = pend ? T('cb.selectedTitle', { label: lab }) : tm.prompt;
       if (pend) {
-        sub = 'このカードでよければ「確定」、別の候補なら「選び直す」';
-        buttons.push({ id: 'cbConfirm', label: '✅ これで確定', cls: 'primary', act: 'confirm-target' });
-        buttons.push({ id: 'cbBack', label: '← 選び直す', cls: 'ghost', act: 'clear-target' });
-        if (tm.allowBack) buttons.push({ id: 'cbPrev', label: '↩ ' + (tm.backLabel || '1つ前の選択に戻る'), cls: 'ghost', act: 'prev-target' });
-        if (tm.cancelable) buttons.push({ id: 'cbCancel', label: '✕ やめる', cls: 'danger', act: 'cancel-target' });
+        sub = T('cb.sub.confirmOrReselect');
+        buttons.push({ id: 'cbConfirm', label: T('cb.confirmCard'), cls: 'primary', act: 'confirm-target' });
+        buttons.push({ id: 'cbBack', label: T('cb.reselect'), cls: 'ghost', act: 'clear-target' });
+        if (tm.allowBack) buttons.push({ id: 'cbPrev', label: '↩ ' + (tm.backLabel || T('back.label')), cls: 'ghost', act: 'prev-target' });
+        if (tm.cancelable) buttons.push({ id: 'cbCancel', label: T('cb.cancel'), cls: 'danger', act: 'cancel-target' });
       } else if (tm.mandatory) {
-        sub = '必須効果：キャンセル不可（候補は選び直せます）。光っているカードをタップ';
+        sub = T('cb.sub.mandatory');
       } else if (tm.allowBack) {
-        sub = '1つ前の選択に戻るか、候補を選んでください';
-        buttons.push({ id: 'cbBack', label: '← ' + (tm.backLabel || '1つ前の選択に戻る'), cls: 'ghost', act: 'prev-target' });
-        buttons.push({ id: 'cbCancel', label: '✕ やめる', cls: 'danger', act: 'cancel-target' });
+        sub = T('cb.sub.backOrPick');
+        buttons.push({ id: 'cbBack', label: '← ' + (tm.backLabel || T('back.label')), cls: 'ghost', act: 'prev-target' });
+        buttons.push({ id: 'cbCancel', label: T('cb.cancel'), cls: 'danger', act: 'cancel-target' });
       } else {
-        sub = `光っているカードをタップ。「${tm.cancelLabel || 'やめる'}」で確定前に戻れます`;
-        buttons.push({ id: 'cbCancel', label: '← ' + (tm.cancelLabel || 'やめる'), cls: 'ghost', act: 'cancel-target' });
+        sub = T('cb.sub.tapCard', { cancel: tm.cancelLabel || T('cancel.quit') });
+        buttons.push({ id: 'cbCancel', label: '← ' + (tm.cancelLabel || T('cancel.quit')), cls: 'ghost', act: 'cancel-target' });
       }
     } else if (S.response && S.response.player === 0) {
       const resp = S.response;
       if (resp.pendingUid) {
         const c = findCard(resp.pendingUid);
         mode = 'response';
-        kicker = '応答の確認';
-        title = `${c && c.d.sup ? c.d.sup.n : (c ? cname(c) : 'サポート')} を発動しますか？`;
-        sub = c && c.d.sup ? `チャクラ -${c.d.sup.c}／${supportDesc(c)}` : '';
-        buttons.push({ id: 'cbConfirm', label: '✅ 発動を確定', cls: 'primary', act: 'confirm-response' });
-        buttons.push({ id: 'cbBack', label: '← 選び直す', cls: 'ghost', act: 'clear-response' });
-        buttons.push({ id: 'cbCancel', label: '見送る', cls: 'danger', act: 'pass-response' });
+        kicker = T('cb.kicker.responseConfirm');
+        title = T('cb.respAsk', { name: c && c.d.sup ? I.supName(c.d) : (c ? cname(c) : T('noun.support')) });
+        sub = c && c.d.sup ? T('cb.respSub', { c: c.d.sup.c, desc: supportDescText(c) }) : '';
+        buttons.push({ id: 'cbConfirm', label: T('cb.activateConfirm'), cls: 'primary', act: 'confirm-response' });
+        buttons.push({ id: 'cbBack', label: T('cb.reselect'), cls: 'ghost', act: 'clear-response' });
+        buttons.push({ id: 'cbCancel', label: T('cb.pass'), cls: 'danger', act: 'pass-response' });
       }
     } else if (stagedAction) {
       const c = stagedAction.uid ? findCard(stagedAction.uid) : null;
@@ -2436,20 +2455,20 @@
         stagedAction = null;
       } else {
         mode = 'action';
-        kicker = '確定前の確認';
-        title = `${cname(c)}：${stagedAction.label}`;
-        sub = (stagedAction.small ? stagedAction.small + ' ／ ' : '') + '確定しますか？';
-        buttons.push({ id: 'cbConfirm', label: '✅ 確定する', cls: 'primary', act: 'confirm-action' });
-        buttons.push({ id: 'cbBack', label: '← 戻る', cls: 'ghost', act: 'cancel-action' });
+        kicker = T('cb.kicker.preConfirm');
+        title = T('cb.actionTitle', { card: cname(c), label: stagedAction.label });
+        sub = T('cb.confirmQ', { small: stagedAction.small ? stagedAction.small + T('sep.slash') : '' });
+        buttons.push({ id: 'cbConfirm', label: T('cb.confirm'), cls: 'primary', act: 'confirm-action' });
+        buttons.push({ id: 'cbBack', label: T('cb.back'), cls: 'ghost', act: 'cancel-action' });
       }
     } else if (S.selectedUid != null && !S.resolving) {
       const c = findCard(S.selectedUid);
       if (c) {
         mode = 'select';
-        kicker = '選択中';
-        title = `${cname(c)}（${whereLabel(c).replace('・', '')}）`;
-        sub = '同じカード再タップ・空白・Esc・「選択解除」で戻れます';
-        buttons.push({ id: 'cbBack', label: '✕ 選択解除', cls: 'ghost', act: 'deselect' });
+        kicker = T('cb.kicker.selected');
+        title = T('cb.selectedWhere', { card: cname(c), where: whereLabel(c).replace(/^[・·]\s*/, '') });
+        sub = T('cb.deselectHint');
+        buttons.push({ id: 'cbBack', label: T('cb.deselect'), cls: 'ghost', act: 'deselect' });
       }
     }
     if (!mode) {
@@ -2478,15 +2497,16 @@
   function renderLeft() {
     const me = S.players[0], opp = S.players[1];
     const iAmFirst = S.firstPlayer === 0;
-    $('#myRole').textContent = `あなた｜${iAmFirst ? '先攻' : '後攻'}`;
-    $('#oppRole').textContent = `${S.online ? '相手' : 'CPU'}｜${iAmFirst ? '後攻' : '先攻'}`;
-    $('#myName').textContent = me.dk === 'N' ? 'ナルト' : 'サスケ';
-    $('#oppName').textContent = opp.dk === 'N' ? 'ナルト' : 'サスケ';
+    $('#myRole').textContent = T('role.line', { who: T('player.you'), order: T(iAmFirst ? 'order.first' : 'order.second') });
+    $('#oppRole').textContent = T('role.line', { who: T(S.online ? 'player.opp' : 'player.cpu'), order: T(iAmFirst ? 'order.second' : 'order.first') });
+    $('#myName').textContent = T(me.dk === 'N' ? 'player.name.naruto' : 'player.name.sasuke');
+    $('#oppName').textContent = T(opp.dk === 'N' ? 'player.name.naruto' : 'player.name.sasuke');
     $('#myAvatar').src = IMG + me.leader.d.img;
     $('#oppAvatar').src = IMG + opp.leader.d.img;
     // 自分・相手の手札枚数をカード情報エリア／手札エリアに常時表示（PC・モバイル共通、オンライン同期含む）
-    $$('.hand-num[data-hand="my"]').forEach(el => { el.textContent = me.hand.length; });
-    $$('.hand-num[data-hand="opp"]').forEach(el => { el.textContent = opp.hand.length; });
+    const mbEl = $('#myCard .pc-hand-badge'), obEl = $('#oppCard .pc-hand-badge');
+    if (mbEl) mbEl.innerHTML = T('pc.handBadge', { hand: 'my', n: me.hand.length });
+    if (obEl) obEl.innerHTML = T('pc.handBadge', { hand: 'opp', n: opp.hand.length });
     const hcEl = $('#handCount'); if (hcEl) hcEl.textContent = me.hand.length;
     const ehcEl = $('#expandHandCount'); if (ehcEl) ehcEl.textContent = me.hand.length;
     $('#myLife').textContent = Math.max(0, me.leader.lp);
@@ -2500,16 +2520,16 @@
     buildLink($('#myLink'), linkCount(me));
     buildLink($('#oppLink'), linkCount(opp));
     $('#turnNo').textContent = 'TURN ' + pad2(Math.max(1, S.T));
-    $('#turnMain').textContent = S.ui.main;
-    $('#turnSub').textContent = S.ui.sub;
+    $('#turnMain').textContent = F(S.ui.main);
+    $('#turnSub').textContent = F(S.ui.sub);
     const tb = $('#turnBox'); tb.className = 'turn-box ' + (S.ui.cls || '');
     updateNetBadge();
     const btn = $('#endTurnBtn'), lbl = $('#endTurnLabel');
-    if (S.over) { btn.disabled = true; lbl.textContent = '対戦終了'; }
-    else if (S.phase === 'mulligan') { btn.disabled = true; lbl.textContent = '手札の引き直し'; }
-    else if (S.active === 0 && S.phase === 'main' && !S.busy) { btn.disabled = false; lbl.innerHTML = 'ターン終了 →'; }
-    else if (S.active === 1) { btn.disabled = true; lbl.innerHTML = '<span class="spinner"></span> 相手の操作中'; }
-    else { btn.disabled = true; lbl.innerHTML = (S.phase === 'resolving') ? '解決中…' : 'ターン終了 →'; }
+    if (S.over) { btn.disabled = true; lbl.textContent = T('status.ended'); }
+    else if (S.phase === 'mulligan') { btn.disabled = true; lbl.textContent = T('endTurn.mulligan'); }
+    else if (S.active === 0 && S.phase === 'main' && !S.busy) { btn.disabled = false; lbl.innerHTML = esc(T('btn.endTurn')); }
+    else if (S.active === 1) { btn.disabled = true; lbl.innerHTML = '<span class="spinner"></span> ' + esc(T('status.waitOther')); }
+    else { btn.disabled = true; lbl.innerHTML = esc((S.phase === 'resolving') ? T('status.resolvingDots') : T('btn.endTurn')); }
   }
   function buildLifeBar(el, max, cur) {
     if (!el) return;
@@ -2527,11 +2547,11 @@
   function flagHTML(c) {
     let h = '';
     const p = S.players[c.owner];
-    if (!isLeader(c) && c.st === S.T && c.zone === 'field') h += '<span class="flag played">登場</span>';
+    if (!isLeader(c) && c.st === S.T && c.zone === 'field') h += `<span class="flag played">${esc(T('flag.played'))}</span>`;
     if (c.rested) h += '<span class="flag rest">REST</span>';
     if (c.pm || c.dbl) h += `<span class="flag buff">${c.dbl ? '×2' : ''}${c.pm ? '+' + c.pm : ''}</span>`;
     if (c.dm) h += `<span class="flag dmg">DMG+${c.dm}</span>`;
-    if (c.noAtk >= S.T) h += '<span class="flag noatk">アタック不可</span>';
+    if (c.noAtk >= S.T) h += `<span class="flag noatk">${esc(T('flag.noatk'))}</span>`;
     return h;
   }
   function fieldCardHTML(c, opts) {
@@ -2564,7 +2584,7 @@
       const mine = p.i === 0;
       const picked = (S.targetMode && S.targetMode.pendingUid === c.uid) || (S.response && S.response.pendingUid === c.uid);
       return `<div class="char-slot has"><div class="supcard ${usable ? 'usable' : ''} ${picked ? 'picked' : ''} ${S.selectedUid === c.uid ? 'selected' : ''} ${mine ? 'mine' : ''}" data-uid="${c.uid}" data-zone="sup">
-        <img src="${IMG}${SUPPORT_IMG.cardBack}" alt="" draggable="false"><span class="supname">${mine ? esc(c.d.name) : '伏せ札'}</span></div></div>`;
+        <img src="${IMG}${SUPPORT_IMG.cardBack}" alt="" draggable="false"><span class="supname">${mine ? esc(cname(c)) : esc(T('sup.hidden'))}</span></div></div>`;
     }).join('');
   }
   function chakraRowHTML(p) {
@@ -2577,8 +2597,8 @@
   function renderBoard() {
     const me = S.players[0], opp = S.players[1];
     // decks & entry & trash
-    $('#oppDeckCount').textContent = opp.deck.length + '枚';
-    $('#myDeckCount').textContent = me.deck.length + '枚';
+    $('#oppDeckCount').textContent = T('count.cards', { n: opp.deck.length });
+    $('#myDeckCount').textContent = T('count.cards', { n: me.deck.length });
     const oc = $('#oppChakraZoneCount'); if (oc) oc.textContent = chakraAvail(opp) + '/5';
     const mc = $('#myChakraZoneCount'); if (mc) mc.textContent = chakraAvail(me) + '/5';
     const os = $('#oppSupCount'); if (os) os.textContent = opp.sup.length + '/5';
@@ -2587,8 +2607,8 @@
     $('#oppEntry').className = 'entry-card ' + (opp.usedSummon ? 'used' : '');
     $('#myEntry').innerHTML = `<img src="${IMG}${SUPPORT_IMG.entry}" alt="">`;
     $('#myEntry').className = 'entry-card ' + (me.usedSummon ? 'used' : '');
-    $('#oppTrash').textContent = `${opp.trash.length}枚`;
-    $('#myTrash').textContent = `${me.trash.length}枚`;
+    $('#oppTrash').textContent = T('count.cards', { n: opp.trash.length });
+    $('#myTrash').textContent = T('count.cards', { n: me.trash.length });
 
     $('#oppChakraRow').innerHTML = chakraRowHTML(opp);
     $('#myChakraRow').innerHTML = chakraRowHTML(me);
@@ -2608,7 +2628,7 @@
       const rot = (i - (n - 1) / 2) * 9;
       fan += `<div class="oh-card" style="transform:rotate(${rot}deg) translateY(${Math.abs(i - (n - 1) / 2) * 2}px)"><img src="${IMG}${SUPPORT_IMG.cardBack}" alt=""></div>`;
     }
-    oh.innerHTML = fan + `<span class="opp-hand-count" id="oppHandCount">手札 ${opp.hand.length}枚</span>`;
+    oh.innerHTML = fan + `<span class="opp-hand-count" id="oppHandCount">${esc(T('hand.oppFan', { n: opp.hand.length }))}</span>`;
   }
 
   function renderHand() {
@@ -2625,7 +2645,7 @@
       let tag = '';
       if (canAct && S.active === 0) {
         if (c.d.type === 'char' && !me.usedSummon && me.field.length < 5) { cls.push('can-play'); }
-        else if (c.d.type === 'ex' && canEX(me, c).ok) { cls.push('can-play'); tag = '<span class="hc-tag ex">EX登場OK</span>'; }
+        else if (c.d.type === 'ex' && canEX(me, c).ok) { cls.push('can-play'); tag = `<span class="hc-tag ex">${esc(T('hand.exReady'))}</span>`; }
       }
       const n = me.hand.length;
       const mid = (n - 1) / 2;
@@ -2653,8 +2673,8 @@
     el.classList.remove('hidden');
     if (gameEl) gameEl.classList.add('banner-on');
     const b = S.banner;
-    const isCut = !!b.cutin || /カットイン|アタック/.test(b.kicker || '');
-    const isRes = /解決中/.test(b.kicker || '');
+    const isCut = !!b.cutin || b.kind === 'attack' || b.kind === 'support';
+    const isRes = !!b.resolving;
     el.classList.toggle('cutin', isCut);
     el.classList.toggle('resolving', isRes);
     el.classList.toggle('responding', !!(b.responding || (S.response && !S.resolving)));
@@ -2662,20 +2682,21 @@
     $('#fxBadge').parentElement.className = 'fx-badge ' + (b.badgeClass || '');
     $('#fxThumb').src = IMG + CARDS[b.thumbId].img;
     const kr = $('#fxKicker');
-    if (isCut && b.kicker && !/^\|\|/.test(b.kicker)) kr.innerHTML = `<span class="bars">||</span>${esc(b.kicker)}`;
-    else kr.textContent = b.kicker || '';
-    $('#fxTitle').textContent = b.title || '';
-    $('#fxDesc').textContent = b.desc || '';
+    const kickerText = F(b.kicker) || '';
+    if (isCut && kickerText && !/^\|\|/.test(kickerText)) kr.innerHTML = `<span class="bars">||</span>${esc(kickerText)}`;
+    else kr.textContent = kickerText;
+    $('#fxTitle').textContent = F(b.title) || '';
+    $('#fxDesc').textContent = F(b.desc) || '';
     const ch = $('#fxChain');
     if (b.chain && b.chain.length) {
-      ch.innerHTML = `<span class="lbl">解決順 →</span>` + b.chain.map((p, i) =>
-        `${i ? '<span class="gt">›</span>' : ''}<span class="pill ${p.active ? 'active' : ''} ${p.done ? 'done' : ''} ${p.negated ? 'negated' : ''} ${p.kind === 'attack' ? 'atk' : ''}"><b class="num">${p.n}</b><span>${esc(p.label)}</span>${p.negated ? '<em>×</em>' : ''}</span>`).join('');
+      ch.innerHTML = `<span class="lbl">${esc(T('fx.chainOrder'))}</span>` + b.chain.map((p, i) =>
+        `${i ? '<span class="gt">›</span>' : ''}<span class="pill ${p.active ? 'active' : ''} ${p.done ? 'done' : ''} ${p.negated ? 'negated' : ''} ${p.kind === 'attack' ? 'atk' : ''}"><b class="num">${p.n}</b><span>${esc(F(p.label))}</span>${p.negated ? '<em>×</em>' : ''}</span>`).join('');
       ch.style.display = 'flex';
     } else { ch.innerHTML = ''; ch.style.display = 'none'; }
     $('#fxPause').classList.toggle('on', pace.paused);
-    $('#fxPause').textContent = pace.paused ? '▶ 再開' : '⏸ 一時停止';
+    $('#fxPause').textContent = pace.paused ? T('fx.resume') : T('fx.pause');
     $('#fxFast').classList.toggle('on', pace.fast);
-    $('#fxFast').textContent = pace.fast ? '⏩ 早送り中' : '⏩ 早送り';
+    $('#fxFast').textContent = pace.fast ? T('fx.fastOn') : T('fx.fast');
   }
 
   function renderDetail() {
@@ -2684,40 +2705,40 @@
     if (!c && S.resolving && S.resolving.item) c = S.resolving.item.card;
     if (!c && S.players[0].hand.length) c = S.players[0].hand[0];
     if (!c) c = S.players[0].leader;
-    if (!c) { $('#dpWhere').textContent = '・カード'; return; }
+    if (!c) { $('#dpWhere').textContent = T('where.card'); return; }
     const hidden = c.zone === 'sup' && c.owner === 1; // 相手の伏せ札は非公開
     $('#dpWhere').textContent = whereLabel(c);
     const whereDot = $('#dpWhere').parentElement.querySelector('.dp-dot');
     if (whereDot) whereDot.style.background = c.owner === 0 ? 'var(--orange)' : 'var(--blue)';
-    $('#dpNo').textContent = c.d.no || TYPE_LABEL[c.d.type];
+    $('#dpNo').textContent = c.d.no || I.typeLabel(c.d.type);
     $('#dpImg').src = hidden ? IMG + SUPPORT_IMG.cardBack : cardImg(c);
-    $('#dpName').textContent = hidden ? '伏せられたサポート' : cname(c);
-    $('#dpType').textContent = hidden ? 'サポート' : TYPE_LABEL[c.d.type];
+    $('#dpName').textContent = hidden ? T('detail.hiddenName') : cname(c);
+    $('#dpType').textContent = hidden ? T('detail.hiddenType') : I.typeLabel(c.d.type);
     const st = $('#dpStats');
-    if (hidden) { st.innerHTML = `<div class="chip"><small>情報</small><b style="font-size:12px;font-family:'Noto Sans JP',sans-serif">非公開</b></div>`; }
+    if (hidden) { st.innerHTML = `<div class="chip"><small>${esc(T('detail.info'))}</small><b style="font-size:12px;font-family:'Noto Sans JP',sans-serif">${esc(T('detail.hiddenValue'))}</b></div>`; }
     else if (isLeader(c)) {
       st.innerHTML = `<div class="chip dmg"><small>DMG</small><b>${dmgOf(c)}</b></div><div class="chip pow"><small>POW</small><b>${powOf(c)}</b></div><div class="chip hp"><small>LIFE</small><b>${Math.max(0, c.lp)}</b></div>`;
     } else {
       st.innerHTML = `<div class="chip dmg"><small>DMG</small><b>${dmgOf(c)}</b></div><div class="chip pow"><small>POW</small><b>${powOf(c)}</b></div><div class="chip hp"><small>HP</small><b>${hpOf(c)}</b></div>`;
     }
     const tx = $('#dpText');
-    if (hidden) tx.innerHTML = `<p><span class="tx">相手のサポートカード（裏向き）。相手のアタック時などに発動されるかもしれません。</span></p>`;
+    if (hidden) tx.innerHTML = `<p><span class="tx">${esc(T('detail.hiddenText'))}</span></p>`;
     else {
       let html = '';
-      for (const ln of c.d.lines) {
-        let k = ln.k, t = ln.t || '';
-        if (ln.sup) { t = `${ln.quick ? '【クイック】' : ''}チャクラ${ln.c}：${t}`; }
+      for (const ln of I.cardLines(c.d)) {
+        let k = I.lineLabel(ln.k), t = ln.t || '';
+        if (ln.sup) { t = T('detail.chakraFmt', { c: ln.c, t: (FQ(SM(c))) }); if (ln.quick) t = T('detail.quickTag') + t; }
         html += `<p><span class="k ${['常時', '速攻'].includes(ln.k) ? 'gray' : ''}">${esc(k)}</span><span class="tx">${esc(t)}</span></p>`;
       }
-      if (c.d.sup) html += `<p><span class="k gray">忍術</span><span class="tx">${esc(c.d.sup.n)}（チャクラ${c.d.sup.c}・${esc(TIMING_LABEL[c.d.sup.t])}）</span></p>`;
-      if (c.d.tags && c.d.tags.length) html += `<div class="dp-tags">${c.d.tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>`;
-      if (c.neg) html += `<p><span class="k gray">状態</span><span class="tx">効果無効</span></p>`;
-      if (c.rested) html += `<p><span class="k gray">状態</span><span class="tx">レスト</span></p>`;
-      if (c.pm || c.dbl) html += `<p><span class="k gray">補正</span><span class="tx">パワー ${c.dbl ? '×2' : ''}${c.pm ? '+' + c.pm : ''}（現在 ${powOf(c)}）</span></p>`;
-      if (c.imm) html += `<p><span class="k gray">状態</span><span class="tx">相手のサポート効果を受けない</span></p>`;
+      if (c.d.sup) html += `<p><span class="k gray">${esc(T('detail.ninjutsu'))}</span><span class="tx">${esc(T('detail.supFmt', { sup: I.supName(c.d), c: c.d.sup.c, timing: I.timing(c.d.sup.t) }))}</span></p>`;
+      if (c.d.tags && c.d.tags.length) html += `<div class="dp-tags">${c.d.tags.map(t => `<span>${esc(I.tag(t))}</span>`).join('')}</div>`;
+      if (c.neg) html += `<p><span class="k gray">${esc(T('detail.status'))}</span><span class="tx">${esc(T('detail.neg'))}</span></p>`;
+      if (c.rested) html += `<p><span class="k gray">${esc(T('detail.status'))}</span><span class="tx">${esc(T('detail.rest'))}</span></p>`;
+      if (c.pm || c.dbl) html += `<p><span class="k gray">${esc(T('detail.mod'))}</span><span class="tx">${esc(T('detail.modPow', { val: (c.dbl ? '×2' : '') + (c.pm ? '+' + c.pm : ''), now: powOf(c) }))}</span></p>`;
+      if (c.imm) html += `<p><span class="k gray">${esc(T('detail.status'))}</span><span class="tx">${esc(T('detail.imm'))}</span></p>`;
       if (c.noAtk >= S.T) {
         const left = c.noAtk - S.T + 1;
-        html += `<p><span class="k gray">状態</span><span class="tx">${left >= 2 ? 'アタック不可（相手の次のターン終了まで）' : 'このターン中アタック不可'}</span></p>`;
+        html += `<p><span class="k gray">${esc(T('detail.status'))}</span><span class="tx">${esc(T(left >= 2 ? 'detail.noAtkLong' : 'detail.noAtkShort'))}</span></p>`;
       }
       tx.innerHTML = html;
     }
@@ -2738,20 +2759,20 @@
     if (S.targetMode) {
       const tm = S.targetMode, pend = tm.pendingUid;
       html += `<div class="ctx-title"><i></i>${esc(tm.prompt)}${tm.promptStage ? ` <span class="dp-type">${esc(tm.promptStage)}</span>` : ''}</div>`;
-      html += `<p class="ctx-lead">${pend ? '選んだ候補でよければ「確定」、変えるなら「選び直す」を押してください。' : (tm.mandatory ? '光っているカードをタップして選んでください（必須効果：キャンセル不可・選び直しOK）。' : '光っているカードをタップして選んでください。「← 戻る／やめる」で確定前に戻れます。')}</p><div class="act-btns">`;
+      html += `<p class="ctx-lead">${esc(pend ? T('ctx.pickConfirmLead') : (tm.mandatory ? T('ctx.pickMandatoryLead') : T('ctx.pickLead')))}</p><div class="act-btns">`;
       for (const uid of tm.candidates) {
         const c = findCard(uid); if (!c) continue;
         const lab = tm.labels && tm.labels[uid];
-        const lbl = lab ? lab.label : (tm.label ? tm.label(c) : cname(c) + (isLeader(c) ? '（リーダー）' : ''));
-        const small = lab ? lab.small : (isLeader(c) ? 'LP ' + Math.max(0, c.lp) : 'DMG ' + dmgOf(c) + ' / POW ' + powOf(c) + ' / HP ' + hpOf(c));
+        const lbl = lab ? lab.label : (tm.label ? FQ(tm.label(c)) : T(isLeader(c) ? 'card.leaderLabel' : 'target.cardLabel', { card: cname(c) }));
+        const small = lab ? lab.small : (isLeader(c) ? T('target.smallLeader', { lp: Math.max(0, c.lp) }) : T('target.smallChar', { dmg: dmgOf(c), pow: powOf(c), hp: hpOf(c) }));
         html += `<button class="act-btn blue ${pend === uid ? 'picked' : ''}" data-target="${uid}"><span>${pend === uid ? '✓ ' : ''}${esc(lbl)}</span><small>${esc(small)}</small></button>`;
       }
       if (pend) {
-        html += `<button class="act-btn" data-confirm-target="1"><span>✅ このカードで確定する</span></button>`;
-        html += `<button class="act-btn ghost" data-clear-target="1"><span>← 選び直す</span></button>`;
+        html += `<button class="act-btn" data-confirm-target="1"><span>${esc(T('ctx.confirmPick'))}</span></button>`;
+        html += `<button class="act-btn ghost" data-clear-target="1"><span>${esc(T('ctx.reselect'))}</span></button>`;
       }
-      if (tm.allowBack) html += `<button class="act-btn ghost" data-prev-target="1"><span>↩ ${esc(tm.backLabel || '1つ前の選択に戻る')}</span></button>`;
-      if (tm.cancelable) html += `<button class="act-btn ghost" data-cancel-target="1"><span>← ${esc(pend ? 'やめる' : (tm.cancelLabel || '選ばない（やめる）'))}</span></button>`;
+      if (tm.allowBack) html += `<button class="act-btn ghost" data-prev-target="1"><span>↩ ${esc(tm.backLabel || T('back.label'))}</span></button>`;
+      if (tm.cancelable) html += `<button class="act-btn ghost" data-cancel-target="1"><span>${esc(T('ctx.cancelBack', { label: pend ? T('cancel.quit') : (tm.cancelLabel || T('cancel.none')) }))}</span></button>`;
       html += `</div>`;
       el.innerHTML = html; return;
     }
@@ -2759,24 +2780,26 @@
     // 2) human response window
     if (S.response && S.response.player === 0) {
       const pend = S.response.pendingUid;
-      const respBtnsTail = `${pend ? `<button class="act-btn" data-confirm-resp="1"><span>✅ 発動を確定する</span></button><button class="act-btn ghost" data-clear-resp="1"><span>← 選び直す</span></button>` : ''}<button class="act-btn ghost" data-pass="1">見送る（何もしない）</button></div>`;
+      const respBtnsTail = `${pend ? `<button class="act-btn" data-confirm-resp="1"><span>${esc(T('ctx.confirmResp'))}</span></button><button class="act-btn ghost" data-clear-resp="1"><span>${esc(T('ctx.clearResp'))}</span></button>` : ''}<button class="act-btn ghost" data-pass="1">${esc(T('resp.passFull'))}</button></div>`;
       if (S.response.viewData) {
         const vd = S.response.viewData;
-        html += `<div class="ctx-title"><i style="background:var(--red)"></i>${esc(vd.title || '応答の番｜サポート')}</div><p class="ctx-lead">${esc(vd.desc || '')}${pend ? '' : '　発動するサポートを選んでください（選んでから確定できます）。'}</p><div class="act-btns">`;
+        html += `<div class="ctx-title"><i style="background:var(--red)"></i>${esc(F(vd.title || M('resp.title')))}</div><p class="ctx-lead">${esc(F(vd.desc || ''))}${pend ? '' : esc(T('resp.pickHint'))}</p><div class="act-btns">`;
         for (const ch of (vd.choices || [])) {
-          html += `<button class="act-btn ${pend === ch.uid ? 'picked' : ''}" data-resp="${ch.uid}"><span>${pend === ch.uid ? '✓ ' : ''}${esc(ch.label)}</span><small>${esc(ch.small || '')}</small></button>`;
+          html += `<button class="act-btn ${pend === ch.uid ? 'picked' : ''}" data-resp="${ch.uid}"><span>${pend === ch.uid ? '✓ ' : ''}${esc(F(ch.label))}</span><small>${esc(F(ch.small || ''))}</small></button>`;
         }
         html += respBtnsTail;
         el.innerHTML = html; return;
       }
       const li = S.response.lastItem;
       const desc = li.kind === 'attack'
-        ? `${S.online ? '相手' : 'CPU'}の ${cname(li.attacker)} があなたの ${isLeader(li.target) ? 'リーダー' : cname(li.target)} にアタック（${isLeader(li.target) ? 'ダメージ' + dmgOf(li.attacker) : 'パワー' + powOf(li.attacker)}）。サポートで応答できます。`
-        : `相手が「${li.short}」を発動。無効にするサポートはありますか？`;
-      html += `<div class="ctx-title"><i style="background:var(--red)"></i>応答の番｜サポート</div><p class="ctx-lead">${esc(desc)}${pend ? '' : '　発動するサポートを選んでください（選んでから確定できます）。'}</p><div class="act-btns">`;
+        ? (isLeader(li.target)
+            ? T('resp.attackPromptLeader', { who: pn(S.players[li.player]), card: cname(li.attacker), dmg: dmgOf(li.attacker) })
+            : T('resp.attackPromptChar', { who: pn(S.players[li.player]), card: cname(li.attacker), target: cname(li.target), pow: powOf(li.attacker) }))
+        : T('resp.descSupport', { short: FQ(li.short) });
+      html += `<div class="ctx-title"><i style="background:var(--red)"></i>${esc(T('resp.title'))}</div><p class="ctx-lead">${esc(desc)}${pend ? '' : esc(T('resp.pickHint'))}</p><div class="act-btns">`;
       for (const uid of S.response.items) {
         const c = findCard(uid); if (!c) continue;
-        html += `<button class="act-btn ${pend === uid ? 'picked' : ''}" data-resp="${uid}"><span>${pend === uid ? '✓ ' : ''}発動：${esc(c.d.sup.n)}（${esc(c.d.name)}）</span><small>チャクラ${c.d.sup.c}・${esc(TIMING_LABEL[c.d.sup.t])}／${esc(supportDesc(c))}</small></button>`;
+        html += `<button class="act-btn ${pend === uid ? 'picked' : ''}" data-resp="${uid}"><span>${pend === uid ? '✓ ' : ''}${esc(T('resp.choiceLabel', { sup: I.supName(c.d), card: cname(c) }))}</span><small>${esc(T('resp.choiceSmall', { c: c.d.sup.c, timing: I.timing(c.d.sup.t), desc: supportDescText(c) }))}</small></button>`;
       }
       html += respBtnsTail;
       el.innerHTML = html; return;
@@ -2784,60 +2807,61 @@
 
     // 3) resolving
     if (S.resolving) {
-      html += `<div class="ctx-title"><i style="background:var(--red)"></i>いま解決している効果 ${S.resolving.index} / ${S.resolving.total}</div>`;
-      html += `<div class="ctx-lead">結果を待とう。自動で進みます。</div>`;
+      html += `<div class="ctx-title"><i style="background:var(--red)"></i>${esc(T('ctx.resolvingTitle', { i: S.resolving.index, total: S.resolving.total }))}</div>`;
+      html += `<div class="ctx-lead">${esc(T('ctx.resolvingLead'))}</div>`;
       const rev = S.resolving.viewItems ? S.resolving.viewItems : S.chain.slice().reverse().map((it, i) => ({
         n: it.n, short: it.short, negated: it.negated,
         done: i < S.resolving.index - 1, now: i === S.resolving.index - 1
       }));
       rev.forEach((it) => {
-        html += `<div class="queue-row ${it.now ? 'now' : ''} ${it.done ? 'done' : ''}"><span class="qn">${it.n}</span><span>${esc(it.short)}${it.negated ? '（無効）' : ''}</span></div>`;
+        html += `<div class="queue-row ${it.now ? 'now' : ''} ${it.done ? 'done' : ''}"><span class="qn">${it.n}</span><span>${esc(F(it.short))}${it.negated ? esc(T('ctx.negatedSuffix')) : ''}</span></div>`;
       });
       el.innerHTML = html; return;
     }
 
     if (S.phase === 'mulligan') {
       const gm = S.online === 'guest' && S.view && S.view.mulligan;
-      html += `<div class="ctx-title"><i style="background:var(--orange)"></i>最初の手札</div><p class="ctx-lead">${gm && !gm.pending ? '選択を送信しました。相手の準備ができたら対戦開始です。' : '1回だけ5枚まとめて山札に戻してシャッフルし、引き直せます。上の画面で「5枚引き直す」か「このまま開始する」を選んでください。'}</p>`;
+      html += `<div class="ctx-title"><i style="background:var(--orange)"></i>${esc(T('ctx.mulliganTitle'))}</div><p class="ctx-lead">${esc(gm && !gm.pending ? T('ctx.mulliganSent') : T('ctx.mulliganLead'))}</p>`;
       el.innerHTML = html; return;
     }
 
     // 4) CPU turn / busy
     if (S.active === 1 && !S.over) {
-      const oppLabel = S.online ? '相手' : 'CPU';
-      html += `<div class="ctx-title"><i style="background:var(--blue)"></i>相手のターン</div><div class="ctx-wait"><span class="spinner"></span>${oppLabel}が操作中です…</div><p class="ctx-lead">応答できるサポートがあれば、アタック時に「応答の番」で選べます。</p>`;
+      const oppLabel = pn(S.players[1]);
+      html += `<div class="ctx-title"><i style="background:var(--blue)"></i>${esc(T('ctx.oppTurnTitle'))}</div><div class="ctx-wait"><span class="spinner"></span>${esc(T('ctx.oppWorking', { who: oppLabel }))}</div><p class="ctx-lead">${esc(T('ctx.oppTurnLead'))}</p>`;
       el.innerHTML = html; return;
     }
     if (S.busy && !S.over) {
-      html += `<div class="ctx-title"><i></i>処理中</div><div class="ctx-wait"><span class="spinner"></span>効果を処理しています…</div>`;
+      html += `<div class="ctx-title"><i></i>${esc(T('ctx.processingTitle'))}</div><div class="ctx-wait"><span class="spinner"></span>${esc(T('ctx.processing'))}</div>`;
       el.innerHTML = html; return;
     }
 
     // 5) human main — selected card actions first (so they are visible without scrolling), then this turn options
     currentActions = buildContextActions();
     if (sel) {
-      html += `<div class="ctx-title"><i style="background:var(--orange)"></i>選択中：${esc(cname(sel))}</div>`;
+      html += `<div class="ctx-title"><i style="background:var(--orange)"></i>${esc(T('cb.selectedTitle', { label: cname(sel) }))}</div>`;
       if (currentActions.length) {
         html += `<div class="act-btns">` + currentActions.map((a, i) => `<button class="act-btn ${a.cls || ''}" data-act="${i}"><span>${esc(a.label)}</span>${a.small ? `<small>${esc(a.small)}</small>` : ''}</button>`).join('') + `</div>`;
       } else if (sel.zone === 'hand' || sel.zone === 'field' || sel.zone === 'sup' || sel.zone === 'leader') {
-        html += `<p class="ctx-lead">いまこのカードでできる操作はありません。</p>`;
+        html += `<p class="ctx-lead">${esc(T('ctx.noActions'))}</p>`;
       } else {
-        html += `<p class="ctx-lead">${esc(sel.d.lines ? (sel.d.lines[0].t || sel.d.lines[0].k) : '')}</p>`;
+        const lns = I.cardLines(sel.d);
+        html += `<p class="ctx-lead">${esc(lns && lns.length ? (lns[0].t || I.lineLabel(lns[0].k)) : '')}</p>`;
       }
       html += `<div class="ctx-hr"></div>`;
     }
-    html += `<div class="ctx-title"><i></i>このターンできること</div>`;
+    html += `<div class="ctx-title"><i></i>${esc(T('ctx.thisTurn'))}</div>`;
     const atkReady = [...me.field.filter(c => canAttack(c)), ...(canAttack(me.leader) ? [me.leader] : [])].length;
     const rows = [
-      { ico: '🎴', t: '通常登場', s: '登場カードをレストしてキャラを出す', st: me.usedSummon ? '使用済み' : (me.field.length >= 5 ? '満杯' : 'OK'), cls: me.usedSummon ? 'used' : (me.field.length >= 5 ? 'used' : 'ok') },
-      { ico: '🥷', t: '伏せ札を置く', s: '忍術持ちキャラをサポート枠へ（最大5）', st: `${me.sup.length}/5`, cls: me.sup.length >= 5 ? 'used' : '' }
+      { ico: '🎴', t: T('ctx.rowSummonT'), s: T('ctx.rowSummonS'), st: me.usedSummon ? T('ctx.used') : (me.field.length >= 5 ? T('ctx.full') : T('ctx.ok')), cls: me.usedSummon ? 'used' : (me.field.length >= 5 ? 'used' : 'ok') },
+      { ico: '🥷', t: T('ctx.rowSupT'), s: T('ctx.rowSupS'), st: `${me.sup.length}/5`, cls: me.sup.length >= 5 ? 'used' : '' }
     ];
-    if (me.dk === 'N') rows.push({ ico: '🍥', t: 'ナルトで強化', s: 'チャクラ1枚でキャラ1枚をパワー+3', st: chakraAvail(me) >= 1 ? 'できる' : 'チャクラ不足', cls: chakraAvail(me) >= 1 ? 'ok' : 'used' });
-    else rows.push({ ico: '⚡', t: 'サスケのドロー', s: '1枚引いて手札1枚をデッキの上へ（ターン1回）', st: me.usedLeaderMain ? '使用済み' : 'できる', cls: me.usedLeaderMain ? 'used' : 'ok' });
-    rows.push({ ico: '⚔️', t: 'アタック', s: '相手リーダーかレスト中の相手キャラへ', st: me.turnNo < 2 ? '2ターン目から' : (atkReady ? `${atkReady}体OK` : 'なし'), cls: me.turnNo < 2 ? 'used' : (atkReady ? 'ok' : 'used') });
-    rows.push({ ico: '♻️', t: '回復', s: 'リーダーをレストしてチャクラを全表に', st: canRecover(me) ? 'できる' : (me.turnNo < 2 ? '2ターン目から' : (chakraAvail(me) >= 5 ? '満タン' : 'リーダー使用済み')), cls: canRecover(me) ? 'ok' : 'used' });
-    html += `<div class="ctx-list">` + rows.map(r => `<div class="ctx-item ${r.cls === 'ok' ? 'on' : ''}"><span class="ico">${r.ico}</span><span class="txt">${r.t}<small>${r.s}</small></span><span class="st ${r.cls}">${r.st}</span></div>`).join('') + `</div>`;
-    if (!sel) html += `<div class="ctx-hr"></div><p class="ctx-lead">手札や場のカードをタップすると、ここに「いまできる操作」が表示されます。</p>`;
+    if (me.dk === 'N') rows.push({ ico: '🍥', t: T('ctx.rowNarutoT'), s: T('ctx.rowNarutoS'), st: chakraAvail(me) >= 1 ? T('ctx.can') : T('ctx.noChakra'), cls: chakraAvail(me) >= 1 ? 'ok' : 'used' });
+    else rows.push({ ico: '⚡', t: T('ctx.rowSasukeT'), s: T('ctx.rowSasukeS'), st: me.usedLeaderMain ? T('ctx.used') : T('ctx.can'), cls: me.usedLeaderMain ? 'used' : 'ok' });
+    rows.push({ ico: '⚔️', t: T('ctx.rowAttackT'), s: T('ctx.rowAttackS'), st: me.turnNo < 2 ? T('ctx.fromTurn2') : (atkReady ? T('ctx.readyCount', { n: atkReady }) : T('ctx.none')), cls: me.turnNo < 2 ? 'used' : (atkReady ? 'ok' : 'used') });
+    rows.push({ ico: '♻️', t: T('ctx.rowRecoverT'), s: T('ctx.rowRecoverS'), st: canRecover(me) ? T('ctx.can') : (me.turnNo < 2 ? T('ctx.fromTurn2') : (chakraAvail(me) >= 5 ? T('ctx.fullChakra') : T('ctx.leaderUsed'))), cls: canRecover(me) ? 'ok' : 'used' });
+    html += `<div class="ctx-list">` + rows.map(r => `<div class="ctx-item ${r.cls === 'ok' ? 'on' : ''}"><span class="ico">${r.ico}</span><span class="txt">${esc(r.t)}<small>${esc(r.s)}</small></span><span class="st ${r.cls}">${esc(r.st)}</span></div>`).join('') + `</div>`;
+    if (!sel) html += `<div class="ctx-hr"></div><p class="ctx-lead">${esc(T('ctx.tapHint'))}</p>`;
     el.innerHTML = html;
   }
 
@@ -2874,71 +2898,65 @@
   /* ============================================================
      MODALS / UI CONTROLS
      ============================================================ */
-  function openModal(title, html) {
+  let currentModalKey = null;
+  function openModal(title, html, key) {
     $('#modalTitle').textContent = title;
     $('#modalBody').innerHTML = html;
     $('#modalBackdrop').classList.remove('hidden');
+    currentModalKey = key || null;
   }
-  function closeModal() { $('#modalBackdrop').classList.add('hidden'); }
+  function closeModal() { $('#modalBackdrop').classList.add('hidden'); currentModalKey = null; }
 
   function rulesHTML() {
-    return `<dl class="rule-grid">` + rulesText.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') + `</dl>
-      <div class="note-box">公式の総合ルールは未発表です。カード22種の効果はNARUTO速報のデモデッキ記事、ターンの流れ・バトルの決着・サポート枠は海外体験会の情報をもとにした仮ルールです。<br>非公式のファン体験ゲームです。公式公開のSAMPLE画像を使用しています。</div>`;
+    return `<dl class="rule-grid">` + I.rules().map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') + `</dl>
+      <div class="note-box">${T('rules.note')}</div>`;
   }
   function guideHTML() {
-    return `<h3>✨ 演出とガイド（新機能）</h3>
+    const fs = ['f1', 'f2', 'f3', 'f4'].map(k => `<li>${T('guide.' + k)}</li>`).join('');
+    const bs = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'b7', 'b8', 'b9', 'b10'].map(k => `<li>${T('guide.' + k)}</li>`).join('');
+    const ks = ['k1', 'k2', 'k3', 'k4', 'k5'].map(k => `<li>${T('guide.' + k)}</li>`).join('');
+    return `<h3>${esc(T('guide.h1'))}</h3>
       <ul>
-        <li><b>カットイン演出</b>：忍術・サポート発動・割り込みのときに、キャラの切り抜き風フラッシュと斜め帯（技名・チャクラ -N）・盤面の波紋が出ます。右下の「スキップ ⏭」ですぐ送り、⏩早送り、設定でOFFも可能。</li>
-        <li><b>発動ポップアップ</b>：応答の番や伏せ札発動時に、カードのそばに「⚡ 発動 ♦N／見送る／🔍」のボタンが出ます（右パネルのボタンと同じ動き）。</li>
-        <li><b>わりこめるよ</b>：右下のガイドに「わざを使った人」「ふせた わざ（何枚使える）」「見送る」「きみのチャクラ」を表示。</li>
-        <li><b>課題とヒント</b>：左下のメッセージと「⚑ 課題とヒント」ボタンで、いまの目標とヒントを確認できます。</li>
+        ${fs}
       </ul>
-      <h3>🎮 基本の操作</h3>
+      <h3>${esc(T('guide.h2'))}</h3>
       <ol>
-        <li><b>開始時の引き直し</b>：対戦開始直後、最初の手札5枚が表示されます。「5枚引き直す」で5枚まとめて山札に戻してシャッフルし引き直し、「このまま開始する」でそのまま開始します（先攻・後攻とも1回だけ）。</li>
-        <li><b>手札・場のカードをタップ</b>すると、右の詳細パネルにカード情報と「いまできる操作」ボタンが出ます。自分・相手の手札枚数は、左右のプレイヤーカード欄（🖐 手札 N枚）と手札エリア（手札 N枚）でいつでも確認できます。</li>
-        <li><b>選択の取り消し・確定前に戻る</b>：操作や対象を選んだあとは、画面下のバー（スマホは画面下固定）の「← 戻る／やめる／選び直す」で確定前に戻れます。即実行の操作（登場・サポートにセット・発動・回復など）は「✅ 確定する」を押すまで実行されません。対象選択では「選ぶ → ✅ 確定する」で確定、EX登場はコストを全部選び終えるまで何も消費せず、2体目から1体目への選び直しやEX登場自体の取りやめもできます。カードの選択状態は同じカードの再タップ・空白タップ・Esc・「✕ 選択解除」で解除できます。</li>
-        <li><b>登場</b>：手札のキャラを選び「登場させる」→「✅ 確定する」で、登場カードをレストして場に出ます（1ターン1回・5体まで）。</li>
-        <li><b>伏せ札（サポート）</b>：忍術を持つキャラは「サポートにセット」で伏せ札にできます。後に「発動」でチャクラを払って忍術を使えます。</li>
-        <li><b>アタック</b>：場のキャラかリーダーを選び「アタック」→ 相手リーダー、またはレスト中の相手キャラをタップ →「✅ これで確定」。「← アタックをやめる」でアタック前に戻れます。最初のターンはアタックできません。出したターンは【速攻】がないとアタックできません。</li>
-        <li><b>応答の番</b>：CPUのアタック時に、使えるサポートがあると「応答の番」になります。光っている伏せ札かボタンを選び、「✅ 発動を確定」で発動（または盤面ポップアップの「⚡ 発動」を押して確定）。「← 選び直す」「見送る」も選べます。効果はチェーン解決順（最後に発動したものから）で処理されます。</li>
-        <li><b>アタックの解決</b>：リーダーならDMG分LPを減らす。キャラならパワーがHP以上でKO。届かなければ何も起きません。</li>
-        <li><b>チャクラと回復</b>：チャクラは使うと裏向き（オレンジの裏）になり自然には戻りません。第2ターン以降、リーダーを選んで「回復」するとリーダーをレストして全チャクラが表向きになります。</li>
-        <li><b>EXキャラ</b>：条件を満たすキャラをトラッシュに置くと、手札からEX登場できます。</li>
+        ${bs}
       </ol>
-      <h3>🔘 画面のボタン</h3>
+      <h3>${esc(T('guide.h3'))}</h3>
       <ul>
-        <li><b>← ホーム</b>：タイトルに戻る　／　<b>☰</b>：メニュー</li>
-        <li><b>📷 正面</b>：盤面のカメラ角度を「正面／斜め」に切り替え</li>
-        <li><b>📖</b>：ルールブック　／　<b>🔊</b>：効果音のON/OFF　／　<b>🎵</b>：BGMのON/OFF　／　<b>⚙</b>：設定（BGM音量・演出速度など）</li>
-        <li><b>ターン終了 →</b>：自分のメインを終えて相手にターンを渡す</li>
-        <li><b>🔍 拡大</b>：手札を大きく見る　／　<b>↺ やり直し</b>：同じ設定で最初から</li>
+        ${ks}
       </ul>
-      <div class="note-box">非公式のファン体験ゲームです。公式公開のSAMPLE画像を使用しています。</div>`;
+      <div class="note-box">${esc(T('guide.note'))}</div>`;
+  }
+  function langTabsHTML(id) {
+    return `<div class="lang-tabs lang-tabs-settings" id="${id}" role="group" aria-label="${esc(T('lang.aria'))}">` + I.LANGS.map(l =>
+      `<button type="button" class="lang-tab ${l === I.lang ? 'active' : ''}" data-lang="${l}" aria-pressed="${l === I.lang ? 'true' : 'false'}"><span class="lt-full">${I.LABEL[l]}</span></button>`).join('') + `</div>`;
   }
   function settingsHTML() {
-    return `<div class="setting-row"><div><b>🔊 音量（SE）</b><div style="font-size:11.5px">操作音・効果音（和太鼓・琴・鈴など和風サウンド／ユーザー操作後に再生）</div></div>
+    return `<div class="setting-row"><div><b>${esc(T('set.langTitle'))}</b><div style="font-size:11.5px">${esc(T('set.langDesc'))}</div></div>${langTabsHTML('setLangTabs')}</div>
+      <div class="setting-row"><div><b>${esc(T('set.seTitle'))}</b><div style="font-size:11.5px">${esc(T('set.seDesc'))}</div></div>
         <div class="seg" id="setSoundSeg"><button data-sound="on" class="${config.sound ? 'selected' : ''}">ON</button><button data-sound="off" class="${!config.sound ? 'selected' : ''}">OFF</button></div></div>
-      <div class="setting-row"><div><b>🎵 BGM（対戦中の和風バトル曲）</b><div style="font-size:11.5px">対戦中だけループ再生（ホームに戻るとフェードアウト／ユーザー操作後に再生）</div></div>
+      <div class="setting-row"><div><b>${esc(T('set.bgmTitle'))}</b><div style="font-size:11.5px">${esc(T('set.bgmDesc'))}</div></div>
         <div class="seg" id="setBgmSeg"><button data-bgm="on" class="${config.bgm ? 'selected' : ''}">ON</button><button data-bgm="off" class="${!config.bgm ? 'selected' : ''}">OFF</button></div></div>
-      <div class="setting-row"><div><b>🎚️ BGM音量</b><div style="font-size:11.5px">効果音（SE）とは別に調整できます（初期値 70%）</div></div>
-        <div class="bgm-vol-wrap"><input type="range" id="setBgmVol" min="0" max="100" step="5" value="${config.bgmVol}" aria-label="BGM音量"><span id="setBgmVolVal">${config.bgmVol}%</span></div></div>
-      <div class="setting-row"><div><b>✨ カットイン演出</b><div style="font-size:11.5px">忍術・割り込み時のフラッシュ／斜め帯・波紋</div></div>
+      <div class="setting-row"><div><b>${esc(T('set.bgmVolTitle'))}</b><div style="font-size:11.5px">${esc(T('set.bgmVolDesc'))}</div></div>
+        <div class="bgm-vol-wrap"><input type="range" id="setBgmVol" min="0" max="100" step="5" value="${config.bgmVol}" aria-label="${esc(T('set.bgmVolAria'))}"><span id="setBgmVolVal">${config.bgmVol}%</span></div></div>
+      <div class="setting-row"><div><b>${esc(T('set.cutinTitle'))}</b><div style="font-size:11.5px">${esc(T('set.cutinDesc'))}</div></div>
         <div class="seg" id="setCutinSeg"><button data-cutin="on" class="${config.cutin !== false ? 'selected' : ''}">ON</button><button data-cutin="off" class="${config.cutin === false ? 'selected' : ''}">OFF</button></div></div>
-      <div class="setting-row"><div><b>⏩ 演出速度</b><div style="font-size:11.5px">CPUや効果処理の進み方</div></div>
-        <div class="seg" id="setSpeedSeg"><button data-speed="1" class="${config.speed === 1 ? 'selected' : ''}">ふつう</button><button data-speed="0.55" class="${config.speed !== 1 ? 'selected' : ''}">はやい</button></div></div>
-      <div class="setting-row"><div><b>📷 カメラ角度</b><div style="font-size:11.5px">盤面の見え方</div></div>
-        <div class="seg" id="setCamSeg"><button data-cam="front" class="${config.cam === 'front' ? 'selected' : ''}">正面</button><button data-cam="flat" class="${config.cam !== 'front' ? 'selected' : ''}">斜め</button></div></div>
-      <div class="setting-row"><div><b>↺ 最初からやり直す</b><div style="font-size:11.5px">同じデッキ・同じ先攻後攻で再戦</div></div><button class="pill-btn" id="setRestart">やり直し</button></div>
-      <div class="note-box">ルール：公式の総合ルールは未発表のため、海外体験会の情報をもとにした仮ルールで動作します。非公式のファン体験ゲームです。</div>`;
+      <div class="setting-row"><div><b>${esc(T('set.speedTitle'))}</b><div style="font-size:11.5px">${esc(T('set.speedDesc'))}</div></div>
+        <div class="seg" id="setSpeedSeg"><button data-speed="1" class="${config.speed === 1 ? 'selected' : ''}">${esc(T('set.normal'))}</button><button data-speed="0.55" class="${config.speed !== 1 ? 'selected' : ''}">${esc(T('set.fast'))}</button></div></div>
+      <div class="setting-row"><div><b>${esc(T('set.camTitle'))}</b><div style="font-size:11.5px">${esc(T('set.camDesc'))}</div></div>
+        <div class="seg" id="setCamSeg"><button data-cam="front" class="${config.cam === 'front' ? 'selected' : ''}">${esc(T('set.front'))}</button><button data-cam="flat" class="${config.cam !== 'front' ? 'selected' : ''}">${esc(T('set.flat'))}</button></div></div>
+      <div class="setting-row"><div><b>${esc(T('set.restartTitle'))}</b><div style="font-size:11.5px">${esc(T('set.restartDesc'))}</div></div><button class="pill-btn" id="setRestart">${esc(T('set.restartBtn'))}</button></div>
+      <div class="note-box">${esc(T('set.note'))}</div>`;
   }
   function menuHTML() {
     return `<div class="act-btns">
-      <button class="act-btn blue" id="mnuGuide"><span>📖 操作ガイド</span></button>
-      <button class="act-btn blue" id="mnuRules"><span>📜 ルールブック</span></button>
-      <button class="act-btn" id="mnuSettings"><span>⚙ 設定</span></button>
-      <button class="act-btn ghost" id="mnuRestart"><span>↺ 同じ設定でやり直す</span></button>
-      <button class="act-btn ghost" id="mnuHome"><span>🏠 タイトルへ戻る（デッキを選び直す）</span></button>
+      <button class="act-btn blue" id="mnuGuide"><span>${esc(T('menu.guide'))}</span></button>
+      <button class="act-btn blue" id="mnuRules"><span>${esc(T('menu.rules'))}</span></button>
+      <button class="act-btn" id="mnuSettings"><span>${esc(T('menu.settings'))}</span></button>
+      <button class="act-btn ghost" id="mnuRestart"><span>${esc(T('menu.restart'))}</span></button>
+      <button class="act-btn ghost" id="mnuHome"><span>${esc(T('menu.home'))}</span></button>
     </div>`;
   }
 
@@ -2953,23 +2971,24 @@
     });
     body.addEventListener('click', e => {
       const t = e.target.closest('button'); if (!t) return;
-      if (t.dataset.sound) { setSound(t.dataset.sound === 'on'); openModal('設定', settingsHTML()); }
-      if (t.dataset.bgm) { setBgm(t.dataset.bgm === 'on'); openModal('設定', settingsHTML()); }
+      if (t.dataset && t.dataset.lang) { I.setLang(t.dataset.lang); return; }
+      if (t.dataset.sound) { setSound(t.dataset.sound === 'on'); openModal(T('modal.settings'), settingsHTML(), 'settings'); }
+      if (t.dataset.bgm) { setBgm(t.dataset.bgm === 'on'); openModal(T('modal.settings'), settingsHTML(), 'settings'); }
       if (t.dataset.cutin) {
         config.cutin = t.dataset.cutin === 'on';
         if (!config.cutin) hideCutin();
-        openModal('設定', settingsHTML());
+        openModal(T('modal.settings'), settingsHTML(), 'settings');
       }
-      if (t.dataset.speed) { config.speed = parseFloat(t.dataset.speed); if (S) S.config.speed = config.speed; openModal('設定', settingsHTML()); }
-      if (t.dataset.cam) { setCam(t.dataset.cam); openModal('設定', settingsHTML()); }
+      if (t.dataset.speed) { config.speed = parseFloat(t.dataset.speed); if (S) S.config.speed = config.speed; openModal(T('modal.settings'), settingsHTML(), 'settings'); }
+      if (t.dataset.cam) { setCam(t.dataset.cam); openModal(T('modal.settings'), settingsHTML(), 'settings'); }
       if (t.id === 'setRestart' || t.id === 'mnuRestart') {
         closeModal();
         if (S && S.online) { showHome(); return; }
         startGame();
       }
-      if (t.id === 'mnuGuide') openModal('操作ガイド', guideHTML());
-      if (t.id === 'mnuRules') openModal('ルールブック', rulesHTML());
-      if (t.id === 'mnuSettings') openModal('設定', settingsHTML());
+      if (t.id === 'mnuGuide') openModal(T('modal.guide'), guideHTML(), 'guide');
+      if (t.id === 'mnuRules') openModal(T('modal.rules'), rulesHTML(), 'rules');
+      if (t.id === 'mnuSettings') openModal(T('modal.settings'), settingsHTML(), 'settings');
       if (t.id === 'mnuHome') { closeModal(); showHome(); }
       // online net modals
       if (t.dataset && t.dataset.netWait) {
@@ -2986,7 +3005,7 @@
           stopOppWatchdog();
           S.over = true; S.phase = 'over'; S.winner = 0; S.disconnect = true;
           abortMulliganPrompts();
-          log('相手が応答しないため不戦勝で終了');
+          log(T('log.peerTimeout'));
           broadcastNow();
           showResult();
         }
@@ -3019,16 +3038,16 @@
     if (bb) {
       bb.setAttribute('aria-pressed', on ? 'true' : 'false');
       bb.classList.toggle('is-off', !on);
-      bb.title = on ? '🎵 BGM ON（クリックでOFF）' : '🎵 BGM OFF（クリックでON）';
+      bb.title = on ? T('nav.bgmOnTitle') : T('nav.bgmOffTitle');
     }
   }
   function setCam(mode) {
     config.cam = mode;
     $('#game').classList.toggle('cam-flat', mode === 'flat');
-    $('#camLabel').textContent = mode === 'flat' ? '斜め' : '正面';
+    $('#camLabel').textContent = T(mode === 'flat' ? 'nav.camFlat' : 'nav.camFront');
   }
-  function setPauseUI() { const b = $('#fxPause'); if (b) { b.classList.toggle('on', pace.paused); b.textContent = pace.paused ? '▶ 再開' : '⏸ 一時停止'; } }
-  function setFastUI() { const b = $('#fxFast'); if (b) { b.classList.toggle('on', pace.fast); b.textContent = pace.fast ? '⏩ 早送り中' : '⏩ 早送り'; } }
+  function setPauseUI() { const b = $('#fxPause'); if (b) { b.classList.toggle('on', pace.paused); b.textContent = T(pace.paused ? 'fx.resume' : 'fx.pause'); } }
+  function setFastUI() { const b = $('#fxFast'); if (b) { b.classList.toggle('on', pace.fast); b.textContent = T(pace.fast ? 'fx.fastOn' : 'fx.fast'); } }
 
   function showHome() {
     if (NCNet && matchState === 'searching') { try { NCNet.cancel(); } catch (e) { /* ignore */ } }
@@ -3053,10 +3072,10 @@
     if (S.online === 'host') broadcastNow();
   }
 
-  function openGuide() { openModal('操作ガイド', guideHTML()); }
-  function openRules() { openModal('ルールブック', rulesHTML()); }
-  function openSettings() { openModal('設定', settingsHTML()); }
-  function openMenu() { openModal('メニュー', menuHTML()); }
+  function openGuide() { openModal(T('modal.guide'), guideHTML(), 'guide'); }
+  function openRules() { openModal(T('modal.rules'), rulesHTML(), 'rules'); }
+  function openSettings() { openModal(T('modal.settings'), settingsHTML(), 'settings'); }
+  function openMenu() { openModal(T('modal.menu'), menuHTML(), 'menu'); }
 
   /* ============================================================
      EVENTS
@@ -3085,7 +3104,7 @@
         const on = $('#onlineOrderNote'); if (on) on.classList.toggle('hidden', !online);
         const nc = $('#noteCpu'); if (nc) nc.classList.toggle('hidden', online);
         const no = $('#noteOnline'); if (no) no.classList.toggle('hidden', !online);
-        const sl = $('#startBtnLabel'); if (sl) sl.textContent = online ? 'ランダム対戦を開始' : '対戦スタート';
+        const sl = $('#startBtnLabel'); if (sl) sl.textContent = T(online ? 'start.onlineBtn' : 'start.btn');
         SFX.select();
       });
     }
@@ -3102,7 +3121,7 @@
 
     // top nav
     $('#btnHome').addEventListener('click', () => {
-      if (S && !S.over && S.T > 0) { if (!confirm('対戦をやめてタイトルへ戻りますか？')) return; }
+      if (S && !S.over && S.T > 0) { if (!confirm(T('confirm.leave'))) return; }
       showHome();
     });
     $('#btnMenu').addEventListener('click', openMenu);
@@ -3112,13 +3131,13 @@
     $('#btnBgm').addEventListener('click', () => { setBgm(!config.bgm); SFX.click(); });
     $('#btnSettings').addEventListener('click', openSettings);
     $('#guideBtn').addEventListener('click', openGuide);
-    const hintBtn = $('#hintBtn'); if (hintBtn) hintBtn.addEventListener('click', () => { SFX.click(); openModal('課題とヒント', hintHTML()); });
+    const hintBtn = $('#hintBtn'); if (hintBtn) hintBtn.addEventListener('click', () => { SFX.click(); openModal(T('modal.hints'), hintHTML(), 'hints'); });
     const cutinSkip = $('#cutinSkip'); if (cutinSkip) cutinSkip.addEventListener('click', e => { e.stopPropagation(); hideCutin(); SFX.click(); });
     // Web Audio はユーザー操作後に解錠（デフォルトミュートではないが無操作では鳴らない）
     document.addEventListener('pointerdown', () => { if (SFX.unlock) SFX.unlock(); }, { once: true, passive: true });
     $('#retryBtn').addEventListener('click', () => {
-      if (S && S.online) { if (!S.over && !confirm('対戦をやめてタイトルへ戻りますか？')) return; showHome(); return; }
-      if (S && !S.over && S.T > 0 && !confirm('同じ設定で最初からやり直しますか？')) return;
+      if (S && S.online) { if (!S.over && !confirm(T('confirm.leave'))) return; showHome(); return; }
+      if (S && !S.over && S.T > 0 && !confirm(T('confirm.restart'))) return;
       startGame();
     });
 
@@ -3269,7 +3288,56 @@
   /* ============================================================
      INIT
      ============================================================ */
+  /* ============================================================
+     LANGUAGE UI
+     ============================================================ */
+  function renderHomeDecks() {
+    const wrap = $('#deckChoices'); if (!wrap) return;
+    const mk = dk => {
+      const leader = CARDS[DECKS[dk].leader];
+      const listNames = DECKS[dk].list.map(id => I.cardName(CARDS[id])).join(T('list.sep'));
+      const cls = ['deck-choice', dk]; if (config.deck === dk) cls.push('selected');
+      return `<button class="${cls.join(' ')}" data-deck="${dk}">
+        <div class="dc-art"><img src="${IMG}${leader.img}" alt="${esc(I.cardName(leader))}"></div>
+        <div class="dc-info">
+          <b class="dc-name">${esc(I.deck(dk, 'name'))} <i>${esc(I.deck(dk, 'color'))}</i></b>
+          <span class="dc-leader">${esc(T('deck.leaderLine', { name: I.cardName(leader), life: leader.life, dmg: leader.dmg, pow: leader.pow }))}</span>
+          <span class="dc-catch">${esc(I.deck(dk, 'catch'))}</span>
+          <small>${esc(T('deck.listLine', { list: listNames }))}</small>
+        </div>
+        <span class="dc-check">✓</span>
+      </button>`;
+    };
+    wrap.innerHTML = mk('N') + mk('S');
+  }
+  function updateStartLabel() {
+    const sl = $('#startBtnLabel'); if (sl) sl.textContent = T(config.mode === 'online' ? 'start.onlineBtn' : 'start.btn');
+  }
+  function renderLangTabs() {
+    I.buildLangTabs($('#homeLangTabs'), { short: true });
+    I.buildLangTabs($('#gameLangTabs'), { short: true });
+  }
+  function applyLanguage() {
+    I.applyStatic();
+    renderHomeDecks();
+    renderLangTabs();
+    updateStartLabel();
+    syncBgmUI();
+    setPauseUI(); setFastUI();
+    setCam(config.cam);
+    if (S) render();
+    const key = currentModalKey;
+    if (key && !$('#modalBackdrop').classList.contains('hidden')) {
+      if (key === 'settings') openModal(T('modal.settings'), settingsHTML(), 'settings');
+      else if (key === 'guide') openModal(T('modal.guide'), guideHTML(), 'guide');
+      else if (key === 'rules') openModal(T('modal.rules'), rulesHTML(), 'rules');
+      else if (key === 'menu') openModal(T('modal.menu'), menuHTML(), 'menu');
+      else if (key === 'hints') openModal(T('modal.hints'), hintHTML(), 'hints');
+    }
+  }
+
   function init() {
+    I.onChange(() => applyLanguage());
     bindEvents();
     setupNet();
     setSound(true);
@@ -3277,6 +3345,10 @@
       if (NC.BGM.isEnabled) config.bgm = NC.BGM.isEnabled();
       if (NC.BGM.getVolume) config.bgmVol = NC.BGM.getVolume();
     }
+    renderLangTabs();
+    I.applyStatic();
+    renderHomeDecks();
+    updateStartLabel();
     syncBgmUI();
     setCam('front');
     render();
@@ -3299,7 +3371,7 @@
     setConfig: c => Object.assign(config, c),
     attack: (pi, attUid, tgtUid) => declareAttack(pi, findCard(attUid), findCard(tgtUid)),
     render: () => render(),
-    previewCutin: opts => displayCutin(Object.assign({ cardId: 'shikamaru', technique: '影真似の術', sub: '奈良シカマル', chakra: 1, dmg: 0, side: 'my', kind: 'support' }, opts || {})),
+    previewCutin: opts => displayCutin(Object.assign({ cardId: 'shikamaru', technique: SM('shikamaru'), sub: CM('shikamaru'), chakra: 1, dmg: 0, side: 'my', kind: 'support' }, opts || {})),
     hideCutin,
     cards: CARDS
   };
